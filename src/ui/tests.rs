@@ -1,0 +1,727 @@
+//! Drives the whole window the way a keyboard and screen reader user would:
+//! pressing keys, then looking at the accessibility tree AccessKit gives to
+//! screen readers. Nothing here uses the pointer.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egui::accesskit::{Live, Role};
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::*;
+
+/// Stands in for the native dialogs: answers from a list, and remembers asks.
+#[derive(Clone, Default)]
+struct Script {
+    files: Rc<RefCell<VecDeque<PathBuf>>>,
+    asked: Rc<RefCell<Vec<String>>>,
+    /// Answers to `confirm`, in turn; No once they run out.
+    answers: Rc<RefCell<VecDeque<bool>>>,
+    /// The questions `confirm` was asked, and what `tell` said.
+    questions: Rc<RefCell<Vec<String>>>,
+    sounds: Rc<RefCell<Vec<Sound>>>,
+}
+
+impl Dialogs for Script {
+    fn pick_file(&self, title: &str, _: &str, _: &[&str]) -> Option<PathBuf> {
+        self.asked.borrow_mut().push(title.to_owned());
+        self.files.borrow_mut().pop_front()
+    }
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        self.asked.borrow_mut().push(title.to_owned());
+        self.files.borrow_mut().pop_front()
+    }
+    fn confirm(&self, title: &str, question: &str) -> bool {
+        self.asked.borrow_mut().push(title.to_owned());
+        self.questions.borrow_mut().push(question.to_owned());
+        self.answers.borrow_mut().pop_front().unwrap_or(false)
+    }
+    fn tell(&self, title: &str, text: &str, _: bool) {
+        self.asked.borrow_mut().push(title.to_owned());
+        self.questions.borrow_mut().push(text.to_owned());
+    }
+    fn play(&self, sound: Sound) {
+        self.sounds.borrow_mut().push(sound);
+    }
+}
+
+/// The app is made during the first frame, so that it can use the harness's context.
+type Window = Harness<'static, Option<App>>;
+
+fn window() -> (Window, Script) {
+    window_with(Store::in_memory(), Library::in_memory().unwrap())
+}
+
+/// A window whose settings and list of podcasts are kept where the test says.
+fn window_with(store: Store, library: Library) -> (Window, Script) {
+    let script = Script::default();
+    let mut parts = Some((store, library));
+    let dialogs = script.clone();
+    let mut harness = Harness::builder().with_size(egui::vec2(1000.0, 1200.0)).build_ui_state(
+        move |ui, app: &mut Option<App>| {
+            let app = app.get_or_insert_with(|| {
+                let dialogs = dialogs.clone();
+                let (store, library) = parts.take().expect("made once");
+                App::new(ui.ctx(), store, library, Box::new(dialogs), String::new())
+            });
+            app.show(ui);
+        },
+        None,
+    );
+    harness.run_steps(3);
+    (harness, script)
+}
+
+fn app(h: &Window) -> &App {
+    h.state().as_ref().unwrap()
+}
+
+fn shortcut(h: &mut Window, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(3);
+}
+
+fn status(h: &Window) -> String {
+    app(h).status.text.trim_end_matches('\u{a0}').to_owned()
+}
+
+fn focused_label(h: &Window) -> String {
+    let node = h.root().query_all(egui_kittest::kittest::by()).find(|n| n.accesskit_node().is_focused());
+    node.map(|n| n.accesskit_node().label().unwrap_or_default()).unwrap_or_default()
+}
+
+#[test]
+fn starts_on_the_general_tab_with_its_tab_focused() {
+    let (h, _) = window();
+    assert_eq!(focused_label(&h), "General");
+    let tab = h.get_by(|n| n.role() == Role::Tab && n.label().as_deref() == Some("General"));
+    assert!(tab.accesskit_node().is_selected().unwrap_or(false));
+    assert_eq!(h.get_by(|n| n.role() == Role::TabList).accesskit_node().label().as_deref(), Some("Tabs"));
+}
+
+#[test]
+fn the_status_bar_is_a_live_region() {
+    let (h, _) = window();
+    h.get_by(|n| n.role() == Role::Label && n.live() == Live::Polite && n.value().as_deref() == Some("Ready."));
+}
+
+#[test]
+fn tab_moves_through_every_control_in_order() {
+    let (mut h, _) = window();
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        seen.push(focused_label(&h));
+    }
+    let expected = [
+        "Podcasts",
+        "Settings",
+        "OPML file of podcast feeds. Type its path and press Enter, or use the button to choose it.",
+        "Choose an OPML file",
+        "Folder to download episodes into. Each podcast gets a folder of its own inside it. Type its path and press \
+         Enter, or use the button to choose it.",
+        "Choose a folder",
+        "Download All",
+        "Pause",
+        "Stop",
+    ];
+    assert_eq!(seen[..expected.len()], expected);
+}
+
+#[test]
+fn ctrl_3_goes_to_settings_and_f1_shows_the_shortcuts() {
+    let (mut h, _) = window();
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    assert_eq!(app(&h).tab, Tab::Podcasts);
+    assert_eq!(focused_label(&h), "Podcasts");
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    assert_eq!(app(&h).tab, Tab::Settings);
+    assert_eq!(focused_label(&h), "Settings");
+    shortcut(&mut h, Modifiers::NONE, Key::F1);
+    assert!(app(&h).shortcuts_open);
+    assert_eq!(focused_label(&h), "Keyboard shortcuts, one on each line");
+    shortcut(&mut h, Modifiers::NONE, Key::F1);
+    assert!(!app(&h).shortcuts_open);
+    assert_eq!(focused_label(&h), "Settings", "the focus goes back");
+}
+
+#[test]
+fn downloading_without_an_opml_file_says_what_to_do() {
+    let (mut h, script) = window();
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    assert_eq!(status(&h), "Choose an OPML file of podcast feeds first.");
+    assert!(app(&h).status.error);
+    assert_eq!(script.sounds.borrow().last(), Some(&Sound::Failure));
+    // An error interrupts whatever the screen reader is saying.
+    h.get_by(|n| {
+        n.role() == Role::Label
+            && n.live() == Live::Assertive
+            && n.value().as_deref() == Some("Choose an OPML file of podcast feeds first.")
+    });
+}
+
+#[test]
+fn pausing_with_nothing_running_says_so() {
+    let (mut h, _) = window();
+    shortcut(&mut h, Modifiers::COMMAND, Key::P);
+    assert_eq!(status(&h), "Nothing is being downloaded.");
+}
+
+/// Presses Escape as eframe's `raw_input_hook` hands it over, which the
+/// harness doesn't call.
+fn escape(h: &mut Window) {
+    h.state_mut().as_mut().unwrap().escape_pressed = true;
+    h.run_steps(3);
+}
+
+#[test]
+fn escape_asks_before_stopping_the_downloads() {
+    let (mut h, script) = window();
+    escape(&mut h);
+    assert!(script.asked.borrow().is_empty(), "nothing to stop, so nothing to ask");
+
+    let control = Arc::new(crate::download::Control::default());
+    h.state_mut().as_mut().unwrap().general.job = Some(control);
+    escape(&mut h);
+    assert_eq!(*script.asked.borrow(), ["Stop downloading?"]);
+    assert_eq!(status(&h), "Still downloading.");
+
+    script.answers.borrow_mut().push_back(true);
+    escape(&mut h);
+    assert_eq!(script.asked.borrow().len(), 2);
+    assert_eq!(status(&h), "Stopping.");
+}
+
+#[test]
+fn a_file_that_isnt_opml_is_reported() {
+    let (mut h, script) = window();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.xml");
+    std::fs::write(&path, "<notes/>").unwrap();
+    script.files.borrow_mut().push_back(path);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    assert_eq!(script.asked.borrow().as_slice(), ["Choose an OPML file of podcast feeds"]);
+    assert_eq!(status(&h), "This isn't an OPML file.");
+    assert_eq!(script.sounds.borrow().as_slice(), [Sound::Alert, Sound::Failure]);
+}
+
+/// A page the test server sends: its path, type and contents.
+type Page = (&'static str, &'static str, Vec<u8>);
+
+/// Serves pages over HTTP on this computer for as long as the test runs.
+/// `pages` makes them, given the server's address. Returns the address.
+fn serve(pages: impl FnOnce(&str) -> Vec<Page>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let pages = pages(&address);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            // Read to the end of the headers.
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let reply = match pages.iter().find(|(p, _, _)| *p == path) {
+                Some((_, kind, body)) => {
+                    let mut reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    reply.extend_from_slice(body);
+                    reply
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            };
+            let mut stream = stream;
+            let _ = stream.write_all(&reply);
+        }
+    });
+    address
+}
+
+fn wait_until_finished(h: &mut Window) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while app(h).general.job.is_some() {
+        assert!(Instant::now() < end, "the downloads never finished");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(2);
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn downloads_every_episode_named_by_date_and_time_then_skips_them_next_time() {
+    let feed = r#"<rss version="2.0"><channel><title>Test Show</title>
+<item><title>Two</title><pubDate>Wed, 06 Mar 2024 09:00:00 GMT</pubDate>
+  <enclosure url="ADDRESS/two.mp3" type="audio/mpeg"/></item>
+<item><title>One (later the same day)</title><pubDate>Tue, 05 Mar 2024 18:00:00 GMT</pubDate>
+  <enclosure url="ADDRESS/one-b" type="audio/x-m4a"/></item>
+<item><title>One</title><pubDate>Tue, 05 Mar 2024 08:00:00 GMT</pubDate>
+  <enclosure url="/one.mp3" type="audio/mpeg"/></item>
+<item><title>Gone</title><pubDate>Mon, 04 Mar 2024 08:00:00 GMT</pubDate>
+  <enclosure url="ADDRESS/missing.mp3" type="audio/mpeg"/></item>
+</channel></rss>"#;
+    let address = serve(|address| {
+        vec![
+            ("/feed.xml", "application/rss+xml", feed.replace("ADDRESS", address).into_bytes()),
+            ("/two.mp3", "audio/mpeg", b"episode two".to_vec()),
+            ("/one-b", "audio/x-m4a", b"episode one b".to_vec()),
+            ("/one.mp3", "audio/mpeg", b"episode one".to_vec()),
+        ]
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let opml = dir.path().join("feeds.opml");
+    std::fs::write(
+        &opml,
+        format!(r#"<opml version="2.0"><body><outline text="Test: Show" xmlUrl="{address}/feed.xml"/></body></opml>"#),
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    assert_eq!(
+        status(&h),
+        "feeds.opml lists 1 podcast, now added to your podcasts. Press Download All to download the ticked ones."
+    );
+    h.state_mut().as_mut().unwrap().set_folder(out.clone());
+    let record = dir.path().join("data").join("output.log");
+    h.state_mut().as_mut().unwrap().set_output_log(record.clone());
+
+    script.sounds.borrow_mut().clear();
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    let asked = script.asked.borrow().clone();
+    assert_eq!(asked[asked.len() - 2..], ["Download podcasts?", "Downloads finished, with problems"]);
+    // The test server's files are too small to measure the speed with.
+    let questions = script.questions.borrow().clone();
+    assert_eq!(
+        questions.get(questions.len() - 2).map(String::as_str),
+        Some(
+            "There are 4 episodes to download, roughly 200 MB in all. The speed of your connection couldn't be \
+             measured, so how long it will take isn't known. Do you want to start downloading?"
+        )
+    );
+    let show = out.join("Test Show");
+    assert_eq!(files_in(&show), ["05-03-24-08-00.mp3", "05-03-24-18-00.m4a", "06-03-24-09-00.mp3"]);
+    assert_eq!(std::fs::read(show.join("05-03-24-08-00.mp3")).unwrap(), b"episode one");
+    assert_eq!(std::fs::read(show.join("05-03-24-18-00.m4a")).unwrap(), b"episode one b");
+    assert_eq!(
+        status(&h),
+        "Finished. Downloaded 3 episodes, 0 already downloaded, 1 could not be downloaded. The download record, \
+         named on the Settings tab, says which."
+    );
+    // The box at the end says the same, and in place of a sound for each
+    // episode there is only the alert sound of each box.
+    assert_eq!(script.questions.borrow().last(), Some(&status(&h)));
+    assert_eq!(*script.sounds.borrow(), [Sound::Alert, Sound::Alert]);
+
+    // Again: only the one that failed is tried.
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(
+        status(&h),
+        "Finished. Downloaded 0 episodes, 3 already downloaded, 1 could not be downloaded. The download record, \
+         named on the Settings tab, says which."
+    );
+    assert_eq!(files_in(&show).len(), 3, "no .part files are left behind");
+
+    // Each run added its counts and named the episode that failed.
+    let record = std::fs::read_to_string(&record).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    assert_eq!(lines.len(), 4, "{record}");
+    assert!(
+        lines[0].ends_with(" UTC Finished: 3 downloaded, 1 failed, 0 already downloaded, 0 feeds could not be read"),
+        "{record}"
+    );
+    assert!(lines[1].starts_with("    Test: Show: 04-03-24-08-00.mp3 (Gone) could not be downloaded."), "{record}");
+    assert!(
+        lines[2].ends_with(" UTC Finished: 0 downloaded, 1 failed, 3 already downloaded, 0 feeds could not be read"),
+        "{record}"
+    );
+    assert!(lines[3].starts_with("    Test: Show: 04-03-24-08-00.mp3"), "{record}");
+}
+
+#[test]
+fn a_download_record_that_cant_be_written_is_an_error() {
+    let (mut h, script) = window();
+    let dir = tempfile::tempdir().unwrap();
+    // A file where the record's folder should be.
+    let blocker = dir.path().join("data");
+    std::fs::write(&blocker, b"").unwrap();
+    let app = h.state_mut().as_mut().unwrap();
+    app.set_output_log(blocker.join("output.log"));
+
+    script.sounds.borrow_mut().clear();
+    app.downloads_finished(&crate::download::Summary { downloaded: 2, ..Default::default() });
+    assert!(app.status.error, "{}", app.status.text);
+    let unwritten = "Finished. Downloaded 2 episodes, 0 already downloaded. The download record could not be written: ";
+    assert!(app.status.text.starts_with(unwritten), "{}", app.status.text);
+    assert_eq!(*script.sounds.borrow(), [Sound::Alert]);
+    assert_eq!(script.asked.borrow().last().map(String::as_str), Some("Downloads finished, with problems"));
+
+    app.downloads_finished(&crate::download::Summary { failed: 1, ..Default::default() });
+    assert!(app.status.error);
+    assert!(app.status.text.ends_with(" The debug log, named on the Settings tab, says which."), "{}", app.status.text);
+}
+
+#[test]
+fn the_settings_tab_offers_to_check_for_updates() {
+    let (mut h, _) = window();
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    let current = crate::update::Version::current();
+    h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(&format!("This is version {current}.")));
+    let button = h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Check for updates now"));
+    let dropdown = h.get_by(|n| {
+        n.role() == Role::ComboBox && n.label().as_deref() == Some("Check for updates when the app starts")
+    });
+    let (button, dropdown) =
+        (button.accesskit_node().bounding_box().unwrap(), dropdown.accesskit_node().bounding_box().unwrap());
+    assert_eq!(button.y0, dropdown.y0, "the button is beside the dropdown");
+    assert!(button.x0 > dropdown.x1);
+}
+
+#[test]
+fn tab_goes_from_the_update_dropdown_to_its_button() {
+    let (mut h, _) = window();
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        seen.push(focused_label(&h));
+    }
+    let at = seen.iter().position(|l| l == "Check for updates when the app starts").expect("Tab reaches the dropdown");
+    assert_eq!(seen[at + 1], "Check for updates now");
+}
+
+#[test]
+fn a_new_version_found_at_startup_is_offered() {
+    let (mut h, script) = window();
+    let newer = crate::update::Version::parse("999.0.0").unwrap();
+    h.state_mut().as_mut().unwrap().update_checked(Ok(Some(newer)), false);
+    h.run_steps(2);
+    assert_eq!(script.asked.borrow().as_slice(), ["Update available"]);
+    // Declining the dialog leaves the news in the status bar and a link on the Settings tab.
+    let current = crate::update::Version::current();
+    assert_eq!(
+        status(&h),
+        format!(
+            "Version 999.0.0 of Podcast Downloader is available. You have {current}. The Updates section of the \
+             Settings tab has a link to download it."
+        )
+    );
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    h.get_by(|n| n.role() == Role::Link && n.label().as_deref() == Some("Download version 999.0.0 from GitHub"));
+}
+
+#[test]
+fn a_failed_check_at_startup_says_nothing_but_one_asked_for_does() {
+    let (mut h, _) = window();
+    h.state_mut().as_mut().unwrap().update_checked(Err("GitHub could not be reached.".to_owned()), false);
+    assert_eq!(status(&h), "Ready.");
+    h.state_mut().as_mut().unwrap().update_checked(Err("GitHub could not be reached.".to_owned()), true);
+    assert_eq!(status(&h), "Could not check for updates. GitHub could not be reached.");
+    assert!(app(&h).status.error);
+}
+
+#[test]
+fn podcasts_with_the_same_title_and_an_opml_file_opened_again_are_both_handled() {
+    let feed = |file: &str| {
+        format!(
+            r#"<rss><channel><title>Show</title><item><title>Only</title>
+<pubDate>Tue, 05 Mar 2024 08:00:00 GMT</pubDate><enclosure url="/{file}" type="audio/mpeg"/></item></channel></rss>"#
+        )
+        .into_bytes()
+    };
+    let address = serve(|_| {
+        vec![
+            ("/a.xml", "application/rss+xml", feed("a.mp3")),
+            ("/b.xml", "application/rss+xml", feed("b.mp3")),
+            ("/a.mp3", "audio/mpeg", b"from a".to_vec()),
+            ("/b.mp3", "audio/mpeg", b"from b".to_vec()),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let opml = dir.path().join("feeds.opml");
+    let outline = |file: &str| format!(r#"<outline text="Show" xmlUrl="{address}/{file}"/>"#);
+    std::fs::write(&opml, format!("<opml><body>{}</body></opml>", outline("a.xml"))).unwrap();
+    let out = dir.path().join("out");
+
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml.clone());
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    h.state_mut().as_mut().unwrap().set_folder(out.clone());
+    // The second podcast is added to the file, which is opened again.
+    std::fs::write(&opml, format!("<opml><body>{}{}</body></opml>", outline("a.xml"), outline("b.xml"))).unwrap();
+    script.files.borrow_mut().push_back(opml.clone());
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    assert_eq!(
+        status(&h),
+        "feeds.opml lists 2 podcasts, 1 of them new, now added to your podcasts. Press Download All to download the \
+         ticked ones."
+    );
+
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(status(&h), "Finished. Downloaded 2 episodes, 0 already downloaded.");
+    assert_eq!(script.asked.borrow().last().map(String::as_str), Some("Downloads finished"));
+    assert_eq!(script.questions.borrow().last().map(String::as_str), Some(status(&h).as_str()));
+    assert_eq!(std::fs::read(out.join("Show").join("05-03-24-08-00.mp3")).unwrap(), b"from a");
+    assert_eq!(std::fs::read(out.join("Show (2)").join("05-03-24-08-00.mp3")).unwrap(), b"from b");
+}
+
+#[test]
+fn saying_no_to_the_estimate_downloads_nothing() {
+    let feed = r#"<rss><channel><title>Show</title><item><title>Only</title>
+<pubDate>Tue, 05 Mar 2024 08:00:00 GMT</pubDate><enclosure url="/a.mp3" length="2500000" type="audio/mpeg"/></item>
+</channel></rss>"#;
+    let address = serve(|_| {
+        vec![("/a.xml", "application/rss+xml", feed.as_bytes().to_vec()), ("/a.mp3", "audio/mpeg", b"a".to_vec())]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let opml = write_opml(dir.path(), &[("Show", format!("{address}/a.xml"))]);
+    let out = dir.path().join("out");
+    let record = dir.path().join("output.log");
+
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    h.state_mut().as_mut().unwrap().set_folder(out.clone());
+    h.state_mut().as_mut().unwrap().set_output_log(record.clone());
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(*script.asked.borrow().last().unwrap(), "Download podcasts?");
+    assert!(script.questions.borrow().last().unwrap().starts_with("There is 1 episode to download, 2 MB in all."));
+    assert_eq!(status(&h), "Nothing was downloaded.");
+    assert!(!out.join("Show").exists());
+    assert!(!record.exists(), "a run that never started isn't recorded");
+}
+
+/// Presses Tab until `label` has the focus.
+fn tab_to(h: &mut Window, label: &str) {
+    for _ in 0..40 {
+        if focused_label(h) == label {
+            return;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    panic!("Tab never reached {label}");
+}
+
+/// Whether the checkbox named `label` is ticked, as screen readers are told.
+fn ticked(h: &Window, label: &str) -> bool {
+    let checkbox = h.get_by(|n| n.role() == Role::CheckBox && n.label().as_deref() == Some(label));
+    checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// Writes an OPML file listing `podcasts`, as (title, feed address), and returns its path.
+fn write_opml(dir: &Path, podcasts: &[(&str, String)]) -> PathBuf {
+    let outlines: String =
+        podcasts.iter().map(|(title, url)| format!(r#"<outline text="{title}" xmlUrl="{url}"/>"#)).collect();
+    let path = dir.join("feeds.opml");
+    std::fs::write(&path, format!("<opml><body>{outlines}</body></opml>")).unwrap();
+    path
+}
+
+#[test]
+fn only_the_ticked_podcasts_are_downloaded() {
+    let feed = |file: &str| {
+        format!(
+            r#"<rss><channel><title>Show</title><item><title>Only</title>
+<pubDate>Tue, 05 Mar 2024 08:00:00 GMT</pubDate><enclosure url="/{file}" type="audio/mpeg"/></item></channel></rss>"#
+        )
+        .into_bytes()
+    };
+    let address = serve(|_| {
+        vec![
+            ("/a.xml", "application/rss+xml", feed("a.mp3")),
+            ("/b.xml", "application/rss+xml", feed("b.mp3")),
+            ("/a.mp3", "audio/mpeg", b"from a".to_vec()),
+            ("/b.mp3", "audio/mpeg", b"from b".to_vec()),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let opml = write_opml(dir.path(), &[("Alpha", format!("{address}/a.xml")), ("Beta", format!("{address}/b.xml"))]);
+    let out = dir.path().join("out");
+
+    let (mut h, script) = window();
+    h.get_by(|n| {
+        n.role() == Role::Label
+            && n.value().as_deref() == Some("None yet. Choose an OPML file to add the podcasts in it.")
+    });
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    h.state_mut().as_mut().unwrap().set_folder(out.clone());
+    assert!(ticked(&h, "Alpha") && ticked(&h, "Beta"), "new podcasts start ticked");
+
+    // Unticked from the keyboard, after the buttons above.
+    tab_to(&mut h, "Alpha");
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert!(!ticked(&h, "Alpha"));
+    assert_eq!(focused_label(&h), "Alpha", "the focus stays on the checkbox");
+
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(status(&h), "Finished. Downloaded 1 episode, 0 already downloaded.");
+    assert_eq!(files_in(&out), ["Beta"]);
+
+    tab_to(&mut h, "Beta");
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    assert_eq!(status(&h), "No podcasts are ticked. Tick the ones to download first.");
+    assert!(app(&h).status.error);
+}
+
+#[test]
+fn the_podcasts_and_whether_they_are_ticked_are_kept_between_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let opml = write_opml(dir.path(), &[("Alpha", "https://e.com/a".into()), ("Beta", "https://e.com/b".into())]);
+    let settings_path = dir.path().join("settings.json");
+    let library_path = dir.path().join("podcasts.db");
+    // As left by version 1.1.0: an OPML file chosen, and no database yet.
+    let settings = Settings { opml_path: Some(opml), ..Settings::default() };
+    Store::open(&settings_path).save(&settings).unwrap();
+
+    let (mut h, _) = window_with(Store::open(&settings_path), Library::open(&library_path).unwrap());
+    assert!(ticked(&h, "Alpha") && ticked(&h, "Beta"), "the OPML file used last is added");
+    tab_to(&mut h, "Beta");
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    drop(h);
+
+    let (h, _) = window_with(Store::open(&settings_path), Library::open(&library_path).unwrap());
+    assert!(ticked(&h, "Alpha"));
+    assert!(!ticked(&h, "Beta"), "unticked last time");
+    drop(h);
+
+    // Every podcast removed: the OPML file used last isn't added again.
+    let library = Library::open(&library_path).unwrap();
+    for podcast in library.podcasts().unwrap() {
+        library.remove(podcast.id).unwrap();
+    }
+    let (h, _) = window_with(Store::open(&settings_path), library);
+    h.get_by(|n| {
+        n.role() == Role::Label
+            && n.value().as_deref() == Some("None yet. Choose an OPML file to add the podcasts in it.")
+    });
+}
+
+#[test]
+fn podcasts_with_the_same_title_are_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let opml = write_opml(
+        dir.path(),
+        &[("Show", "https://e.com/a".into()), ("Show", "https://e.com/b".into()), ("Other", "https://e.com/c".into())],
+    );
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    assert!(ticked(&h, "Show (https://e.com/a)") && ticked(&h, "Show (https://e.com/b)") && ticked(&h, "Other"));
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    h.get_by(|n| n.role() == Role::Link && n.label().as_deref() == Some("Remove Show (https://e.com/b)"));
+    h.get_by(|n| n.role() == Role::Link && n.label().as_deref() == Some("Remove Other"));
+}
+
+#[test]
+fn the_podcasts_tab_has_a_table_and_removes_a_podcast_after_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let opml = write_opml(
+        dir.path(),
+        &[("Alpha", "https://e.com/a".into()), ("Beta", "https://e.com/b".into()), ("Gamma", "https://e.com/c".into())],
+    );
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    assert_eq!(focused_label(&h), "Podcasts");
+
+    let table = h.get_by(|n| n.role() == Role::Table && n.label().as_deref() == Some("Your podcasts"));
+    let rows: Vec<_> = table.query_all_by(|n| n.role() == Role::Row).collect();
+    assert_eq!(rows.len(), 4, "a header row and a row for each podcast");
+    let headers: Vec<String> = rows[0]
+        .query_all_by(|n| n.role() == Role::ColumnHeader)
+        .map(|n| n.query_by_role(Role::Label).and_then(|l| l.value()).unwrap_or_default())
+        .collect();
+    assert_eq!(headers, ["Podcast", "Remove"]);
+    let cells: Vec<_> = rows[2].query_all_by(|n| n.role() == Role::Cell).collect();
+    assert_eq!(cells.len(), 2);
+    cells[0].get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some("Beta"));
+    rows[2].get_by(|n| n.role() == Role::Link && n.label().as_deref() == Some("Remove Beta"));
+
+    // The table is at the top of the tab, straight after the line above it,
+    // with each row straight after the one before.
+    let intro = h.get_by(|n| n.role() == Role::Label && n.value().is_some_and(|v| v.starts_with("3 podcasts in")));
+    let intro = intro.accesskit_node().bounding_box().unwrap();
+    let tops: Vec<f64> = ["Podcast", "Alpha", "Beta", "Gamma"]
+        .iter()
+        .map(|text| {
+            let label = h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(text));
+            label.accesskit_node().bounding_box().unwrap().y0
+        })
+        .collect();
+    assert!(tops[0] - intro.y1 < 20.0, "the header row is just below the line above it, not at {}", tops[0]);
+    for pair in tops.windows(2) {
+        assert!(pair[1] - pair[0] < 60.0, "the rows are next to each other: {tops:?}");
+    }
+
+    // Declined, then accepted.
+    tab_to(&mut h, "Remove Beta");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(*script.asked.borrow().last().unwrap(), "Remove podcast?");
+    assert_eq!(status(&h), "Beta is still in your podcasts.");
+    script.answers.borrow_mut().push_back(true);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(status(&h), "Removed Beta. Episodes already downloaded are still in its folder.");
+    assert_eq!(focused_label(&h), "Remove Gamma", "the focus goes to the next podcast");
+    assert!(h.query_by(|n| n.role() == Role::CheckBox && n.label().as_deref() == Some("Beta")).is_none());
+
+    // The last in the table: the focus goes to the one before.
+    script.answers.borrow_mut().push_back(true);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h), "Remove Alpha");
+    script.answers.borrow_mut().push_back(true);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(focused_label(&h), "Podcasts", "none left, so the focus goes to the tab");
+    h.get_by(|n| {
+        n.role() == Role::Label
+            && n.value().as_deref()
+                == Some("None yet. Choose an OPML file on the General tab to add the podcasts in it.")
+    });
+}

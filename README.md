@@ -1,0 +1,114 @@
+# Podcast Downloader
+
+An accessible desktop app that reads an OPML file of podcast feeds and
+downloads every episode of every podcast in it. Its window works the same way
+as Common Speech Output (speechout): tabs down the left, a status bar that
+screen readers announce, full keyboard control, sounds, and a Standard or High
+Contrast appearance.
+
+## Using it
+
+1. Export your subscriptions from your podcast app as an OPML file.
+2. On the General tab, choose the OPML file and the folder to download into.
+   The podcasts in it are added to your podcasts, each with a checkbox, ticked.
+3. Untick any podcasts you don't want, then press **Download All**.
+4. The app reads every feed, then asks before it starts: it says how many
+   episodes there are to download, how big they are, and how long they are
+   likely to take. To work that out it downloads the start of one episode for
+   a few seconds to measure your connection. Sizes come from the feeds; an
+   episode whose feed gives no size is counted as the same size as the others.
+5. When the downloads end, a box says how many episodes were downloaded, how
+   many were already there, and whether any failed.
+
+The app remembers your podcasts, and which are ticked, between runs. Opening
+another OPML file, or the same one after adding to it, adds the podcasts that
+are new and leaves the rest as they are. The Podcasts tab has a table of them
+all, each with a **Remove** link. Removing a podcast asks first, and leaves the
+episodes already downloaded where they are.
+
+Each podcast gets its own folder, and each episode is named by its publication
+date and time: day, month, two-digit year, hour (24-hour clock) and minute,
+such as `05-03-24-14-30.mp3`. A second episode at the same minute is
+`05-03-24-14-30 (2).mp3`, counting from the earliest. An episode whose feed
+gives no time of day is named as at midnight, `00-00`. Episodes without a date
+are named `Undated - <title>`. The date and time are the ones the feed gives,
+in its own time zone.
+
+Files named the way versions before 1.1.0 named them, such as
+`2024-03-05.mp3`, are renamed to the new names before downloading, so they
+aren't downloaded again.
+
+Episodes already downloaded are skipped, so running it again downloads only
+new episodes. Files are written as `.part` and renamed when finished, so a
+stopped or failed download never looks complete. Stopping, with **Stop** or
+Escape, deletes the `.part` files in the folders of the podcasts being
+downloaded, so nothing unfinished is left behind; so does closing the app
+mid-download. An episode whose server sends nothing for a minute is given up
+on and counted as failed.
+
+## Keyboard shortcuts
+
+"Ctrl" is Cmd (⌘) on macOS. Press F1 in the app to see this list.
+
+| Keys | Action |
+| --- | --- |
+| Tab, Shift+Tab | Move between controls |
+| Space, Enter | Press the control with the focus |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Go to General, Podcasts or Settings |
+| Ctrl+O | Choose an OPML file |
+| Ctrl+D | Download every episode |
+| Ctrl+P | Pause or resume downloading |
+| Escape | Stop downloading, after asking; close a dropdown list or the keyboard shortcuts |
+| F1 | Show or hide the keyboard shortcuts |
+| F2 | Say the status message again |
+| Ctrl++, Ctrl+-, Ctrl+0 | Make everything larger or smaller, or reset it |
+
+## Installing
+
+Download the installer for your computer from the
+[releases page](https://github.com/mediaswing/audioseek/releases/latest):
+
+- **macOS** (Apple Silicon, macOS 11 or later): `audioseek-<version>-macos-aarch64.pkg`.
+  It is ad hoc signed but not notarised, so the first time, Control-click the
+  package and choose Open.
+- **Ubuntu** (22.04 or later): `audioseek-<version>-ubuntu-amd64.deb` or `-arm64.deb`,
+  installed with `sudo apt install ./audioseek-<version>-ubuntu-amd64.deb`.
+- **Windows** (x64 or Arm): `audioseek-<version>-windows-x86_64.msi` or `-arm64.msi`.
+  It isn't code signed, so SmartScreen may ask you to confirm.
+
+The app is called Podcast Downloader. Its program is `audioseek`.
+
+## Updates
+
+When it starts, the app asks GitHub for the latest release's version number,
+and says if there is a newer one, with a link to download it. Nothing else is
+sent, and it never downloads or installs anything itself. The check can be
+turned off, or run by hand, in the Updates section of the Settings tab.
+
+## Building
+
+    cargo build --release
+    cargo test                  # Network-free tests
+    cargo test -- --ignored     # Also fetches a real feed over the internet
+
+The app builds its own installers from the release build:
+
+    target/release/audioseek --package-macos dist   # macOS .pkg
+    target/release/audioseek --package-deb dist     # Ubuntu .deb
+    target/release/audioseek --package-msi dist     # Windows .msi (needs the WiX Toolset 6)
+
+Pushing a tag such as `v1.0.0`, matching the version in `Cargo.toml`, runs
+`.github/workflows/release.yml`, which builds, tests and scans all five
+installers and publishes them as a GitHub release, with notes from
+`CHANGELOG.md`.
+
+Settings are kept in `settings.json`, your podcasts in `podcasts.db` (an
+SQLite database), the debug log in `audioseek.log`, and the download record in
+`output.log`, all in a `PodcastDownloader` folder in your application data
+folder. Each run of Download All adds a line to the
+download record counting what was downloaded and what failed, followed by a
+line for each episode or feed that failed.
+
+Podcast Downloader is under the MIT licence (`LICENSE`). The Ubuntu fonts are
+under the Ubuntu Font Licence (`assets/fonts/UFL.txt`). The sounds are CC0
+(`assets/sounds/CREDITS.txt`).
