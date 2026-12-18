@@ -1,0 +1,6 @@
+# Sounds, fonts and icons built into the app and its installers.
+assets/sounds/*.wav -text
+assets/fonts/*.ttf -text
+assets/icon/*.png -text
+assets/icon/*.ico -text
+assets/icon/*.icns -text
