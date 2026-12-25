@@ -1,0 +1,143 @@
+//! Keyboard shortcuts, and the view F1 shows them in. The README lists them too.
+//! "Ctrl" is Cmd (⌘) on macOS.
+
+use egui::{Key, KeyboardShortcut, Modifiers, Ui};
+
+use super::widgets::{full_button, heading, stable_scope, text_area};
+use super::{App, Tab};
+
+pub(super) const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub(super) const DOWNLOAD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+pub(super) const PAUSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
+pub(super) const STOP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+const SHOW_SHORTCUTS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
+const REPEAT_STATUS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F2);
+// egui itself acts on these three.
+const ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
+const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+const ZOOM_RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+
+const TAB_KEYS: [Key; 3] = [Key::Num1, Key::Num2, Key::Num3];
+
+/// Ctrl+1 for the first tab, Ctrl+2 for the second, and so on.
+pub(super) fn tab(tab: Tab) -> KeyboardShortcut {
+    let index = Tab::ALL.iter().position(|t| *t == tab).expect("every tab is in Tab::ALL");
+    KeyboardShortcut::new(Modifiers::COMMAND, TAB_KEYS[index])
+}
+
+/// Every shortcut and what it does, as (keys, action), in the README's order.
+pub(super) fn describe(ctx: &egui::Context) -> Vec<(String, &'static str)> {
+    let keys = |shortcuts: &[KeyboardShortcut]| {
+        shortcuts.iter().map(|shortcut| ctx.format_shortcut(shortcut)).collect::<Vec<_>>().join(", ")
+    };
+    vec![
+        ("Tab, Shift+Tab".to_owned(), "Move between controls"),
+        ("Space, Enter".to_owned(), "Press the control with the focus"),
+        (keys(&Tab::ALL.map(tab)), "Go to General, Podcasts or Settings"),
+        (keys(&[OPEN]), "Choose an OPML file"),
+        (keys(&[DOWNLOAD]), "Download every episode"),
+        (keys(&[PAUSE]), "Pause or resume downloading"),
+        (keys(&[STOP]), "Stop downloading, after asking; close a dropdown list or the keyboard shortcuts"),
+        (keys(&[SHOW_SHORTCUTS]), "Show or hide the keyboard shortcuts"),
+        (keys(&[REPEAT_STATUS]), "Say the status message again"),
+        ("Up, Down, Home, End, or a letter".to_owned(), "Change the choice in a dropdown"),
+        ("Alt+Down (Option+Down on a Mac)".to_owned(), "Open a dropdown's list; Alt+Up closes it"),
+        (keys(&[ZOOM_IN, ZOOM_OUT, ZOOM_RESET]), "Make everything larger or smaller, or reset it"),
+    ]
+}
+
+impl App {
+    fn toggle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.shortcuts_open {
+            self.close_shortcuts(ctx);
+        } else {
+            self.shortcuts_open = true;
+            self.focus_before_shortcuts = ctx.memory(|m| m.focused());
+            self.focus_wanted = Some("shortcuts");
+            egui::Popup::close_all(ctx);
+        }
+    }
+
+    /// Puts the focus back where it was when the view opened.
+    pub(super) fn close_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        self.shortcuts_open = false;
+        match self.focus_before_shortcuts.take() {
+            Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
+            None => self.focus_wanted = Some(self.tab.name()),
+        }
+    }
+
+    /// Takes the place of the selected tab's controls while it is open. The text
+    /// is in a read-only box so a screen reader can go through it line by line.
+    pub(super) fn shortcuts_view(&mut self, ui: &mut Ui) {
+        heading(ui, "Keyboard Shortcuts", 2);
+        let lines: Vec<String> =
+            describe(ui.ctx()).into_iter().map(|(keys, action)| format!("{keys}: {action}")).collect();
+        let list = stable_scope(ui, "shortcuts", |ui| {
+            text_area(ui, "Keyboard shortcuts, one on each line", &lines.join("\n"))
+        });
+        if self.wants_focus("shortcuts") {
+            list.request_focus();
+        }
+        if full_button(ui, "close_shortcuts", "Close keyboard shortcuts", Some(&SHOW_SHORTCUTS)).clicked() {
+            self.close_shortcuts(ui.ctx());
+        }
+    }
+
+    /// Takes Escape out of the input before egui sees it, because egui would
+    /// take the keyboard focus away from whichever control has it, which leaves
+    /// keyboard and screen reader users with no idea where they are.
+    pub(super) fn take_escape(&mut self, input: &mut egui::RawInput) {
+        input.events.retain(|event| match event {
+            egui::Event::Key { key: Key::Escape, pressed, modifiers, .. } if modifiers.is_none() => {
+                self.escape_pressed |= *pressed;
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// Act on shortcuts pressed this frame. Runs before the panels are drawn, so
+    /// the focus requests it makes land on this frame's widgets.
+    pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        for each in Tab::ALL {
+            if ctx.input_mut(|i| i.consume_shortcut(&tab(each))) {
+                self.switch_tab(each);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
+            self.close_shortcuts(ctx);
+            // The focus stays where it is if already on this tab.
+            if self.tab != Tab::General {
+                self.switch_tab(Tab::General);
+            }
+            self.choose_opml();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&DOWNLOAD)) {
+            self.download_all();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&PAUSE)) {
+            self.toggle_pause();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&SHOW_SHORTCUTS)) {
+            self.toggle_shortcuts(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&REPEAT_STATUS)) {
+            let (text, error) = (self.status.text.clone(), self.status.error);
+            self.announce(text.trim_end_matches('\u{a0}').to_owned(), error);
+        }
+        // Escape closes an open dropdown first, as everywhere else.
+        if std::mem::take(&mut self.escape_pressed) {
+            if egui::Popup::is_any_open(ctx) {
+                egui::Popup::close_all(ctx);
+            } else if self.shortcuts_open {
+                self.close_shortcuts(ctx);
+            } else {
+                self.confirm_stop();
+            }
+        }
+    }
+}

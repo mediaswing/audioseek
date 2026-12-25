@@ -1,0 +1,2 @@
+audioseek.svg was drawn for this app and is under the same MIT licence as the
+rest of it. The .png, .ico and .icns files are made from the same shapes.
