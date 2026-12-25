@@ -27,16 +27,31 @@ all, each with a **Remove** link. Removing a podcast asks first, and leaves the
 episodes already downloaded where they are.
 
 Each podcast gets its own folder, and each episode is named by its publication
-date and time: day, month, two-digit year, hour (24-hour clock) and minute,
+date and time unless you choose otherwise: day, month, two-digit year, hour (24-hour clock) and minute,
 such as `05-03-24-14-30.mp3`. A second episode at the same minute is
-`05-03-24-14-30 (2).mp3`, counting from the earliest. An episode whose feed
+`05-03-24-14-30 (2).mp3`. An episode whose feed
 gives no time of day is named as at midnight, `00-00`. Episodes without a date
 are named `Undated - <title>`. The date and time are the ones the feed gives,
 in its own time zone.
 
-Files named the way early, unreleased versions named them, such as
-`2024-03-05.mp3`, are renamed to the new names before downloading, so they
-aren't downloaded again.
+**Name episodes by**, on the Settings tab, changes how they are named:
+
+| Choice | Example |
+| --- | --- |
+| Date and time | `05-03-24-14-30.mp3` |
+| Date and title | `2024-03-05 - Episode title.mp3` |
+| Title | `Episode title.mp3` |
+
+Whichever you choose, an episode whose name is already in use gets a number,
+such as `Episode title (2).mp3`.
+
+The app records which file holds each episode, so it knows what it has
+downloaded whatever the files are called. Episodes already downloaded are
+renamed to match your choice the next time you press **Download All**, if the
+feed still lists them, and follow the title if the podcast changes it. Files
+from before the record was kept are recognised by their names, including those
+from early, unreleased versions, such as `2024-03-05.mp3`. A file you rename or
+delete yourself is downloaded again.
 
 Episodes already downloaded are skipped, so running it again downloads only
 new episodes. Files are written as `.part` and renamed when finished, so a
@@ -101,8 +116,8 @@ Pushing a tag such as `v1.0.0`, matching the version in `Cargo.toml`, runs
 Ubuntu and Windows installers and publishes them as a GitHub release, with
 notes from `CHANGELOG.md`.
 
-Settings are kept in `settings.json`, your podcasts in `podcasts.db` (an
-SQLite database), the debug log in `audioseek.log`, and the download record in
+Settings are kept in `settings.json`, your podcasts and the record of which
+file holds each episode in `podcasts.db` (an SQLite database), the debug log in `audioseek.log`, and the download record in
 `output.log`, all in a `PodcastDownloader` folder in your application data
 folder. Each run of Download All adds a line to the
 download record counting what was downloaded and what failed, followed by a

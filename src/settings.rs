@@ -1,11 +1,14 @@
 //! What the app remembers between runs, in `settings.json` in the user's
 //! application data folder: the OPML file and download folder last used, the
-//! appearance, whether to play sounds, and whether to check for updates.
+//! appearance, how episodes' files are named, whether to play sounds, and
+//! whether to check for updates.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde_json::{Value, json};
+
+use crate::naming::Scheme;
 
 /// The window's colours and font weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +33,8 @@ pub struct Settings {
     pub opml_path: Option<PathBuf>,
     pub download_dir: PathBuf,
     pub appearance: Appearance,
+    /// How episodes' files are named.
+    pub naming: Scheme,
     /// Play a sound when something works, fails, or opens a dialog box.
     pub play_sounds: bool,
     /// Ask GitHub for the latest version number when the app starts.
@@ -42,6 +47,7 @@ impl Default for Settings {
             opml_path: None,
             download_dir: default_download_dir(),
             appearance: Appearance::Standard,
+            naming: Scheme::DateTime,
             play_sounds: true,
             check_updates: true,
         }
@@ -99,6 +105,9 @@ impl Store {
         if let Some(a) = Appearance::ALL.into_iter().find(|a| value["appearance"].as_str() == Some(a.key())) {
             settings.appearance = a;
         }
+        if let Some(s) = Scheme::ALL.into_iter().find(|s| value["naming"].as_str() == Some(s.key())) {
+            settings.naming = s;
+        }
         if let Some(play) = value["play_sounds"].as_bool() {
             settings.play_sounds = play;
         }
@@ -114,6 +123,7 @@ impl Store {
             "opml_path": settings.opml_path.as_deref().map(|p| p.display().to_string()),
             "download_dir": settings.download_dir.display().to_string(),
             "appearance": settings.appearance.key(),
+            "naming": settings.naming.key(),
             "play_sounds": settings.play_sounds,
             "check_updates": settings.check_updates,
         });
@@ -145,6 +155,7 @@ mod tests {
             opml_path: Some(dir.path().join("feeds.opml")),
             download_dir: dir.path().join("out"),
             appearance: Appearance::HighContrast,
+            naming: Scheme::DateTitle,
             play_sounds: false,
             check_updates: false,
         };
@@ -156,7 +167,7 @@ mod tests {
     fn unknown_values_keep_their_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"appearance": "purple", "play_sounds": "loud", "extra": 1}"#).unwrap();
+        std::fs::write(&path, r#"{"appearance": "purple", "naming": 7, "play_sounds": "loud", "extra": 1}"#).unwrap();
         assert_eq!(Store::open(&path).load().unwrap(), Settings::default());
         std::fs::write(&path, "not json").unwrap();
         assert!(Store::open(&path).load().is_err());

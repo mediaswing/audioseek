@@ -409,6 +409,19 @@ fn the_settings_tab_offers_to_check_for_updates() {
 }
 
 #[test]
+fn the_naming_scheme_is_chosen_on_the_settings_tab_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let (mut h, _) = window_with(Store::open(&path), Library::in_memory().unwrap());
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    tab_to(&mut h, "Name episodes by");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(status(&h), "Episodes will be named by date and title.");
+    assert_eq!(Store::open(&path).load().unwrap().naming, crate::naming::Scheme::DateTitle);
+}
+
+#[test]
 fn tab_goes_from_the_update_dropdown_to_its_button() {
     let (mut h, _) = window();
     shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
@@ -794,4 +807,50 @@ fn download_all_says_first_that_the_folder_wasnt_saved() {
     wait_until_finished(&mut h);
     assert_eq!(*script.asked.borrow().last().unwrap(), "Downloads finished, with problems");
     assert!(status(&h).starts_with("Finished."), "{}", status(&h));
+}
+
+#[test]
+fn named_by_title_a_new_episode_is_downloaded_once_an_old_one_drops_off() {
+    let item = |day: u8| {
+        format!(
+            r#"<item><title>News</title><guid>{day}</guid><pubDate>0{day} Mar 2024 08:00:00 GMT</pubDate>
+<enclosure url="/{day}.mp3" type="audio/mpeg"/></item>"#
+        )
+    };
+    let feed = move |days: [u8; 2]| {
+        format!("<rss><channel><title>Show</title>{}{}</channel></rss>", item(days[0]), item(days[1])).into_bytes()
+    };
+    let address = serve(move |_| {
+        vec![
+            ("/monday.xml", "application/rss+xml", feed([5, 4])),
+            ("/tuesday.xml", "application/rss+xml", feed([6, 5])),
+            ("/4.mp3", "audio/mpeg", b"4".to_vec()),
+            ("/5.mp3", "audio/mpeg", b"5".to_vec()),
+            ("/6.mp3", "audio/mpeg", b"6".to_vec()),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (settings_path, library_path) = (dir.path().join("settings.json"), dir.path().join("podcasts.db"));
+    let out = dir.path().join("out");
+    let settings = Settings { download_dir: out.clone(), naming: crate::naming::Scheme::Title, ..Settings::default() };
+    Store::open(&settings_path).save(&settings).unwrap();
+
+    for (feed, done) in [
+        ("monday.xml", "Finished. Downloaded 2 episodes, 0 already downloaded."),
+        ("tuesday.xml", "Finished. Downloaded 1 episode, 1 already downloaded."),
+    ] {
+        // The podcast has moved to another address, but keeps its folder.
+        let mut library = Library::open(&library_path).unwrap();
+        for podcast in library.podcasts().unwrap() {
+            library.remove(podcast.id).unwrap();
+        }
+        library.add(&[crate::opml::Podcast { title: "Show".into(), feed_url: format!("{address}/{feed}") }]).unwrap();
+        let (mut h, script) = window_with(Store::open(&settings_path), library);
+        script.answers.borrow_mut().push_back(true);
+        shortcut(&mut h, Modifiers::COMMAND, Key::D);
+        wait_until_finished(&mut h);
+        assert_eq!(status(&h), done);
+    }
+    let read = |name: &str| std::fs::read_to_string(out.join("Show").join(name)).unwrap();
+    assert_eq!([read("News.mp3"), read("News (2).mp3"), read("News (3).mp3")], ["4", "5", "6"]);
 }

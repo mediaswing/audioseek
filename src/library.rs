@@ -5,6 +5,9 @@
 //!
 //! Each podcast's folder is named when it is added, and keeps that name, so it
 //! doesn't change when other podcasts are unticked or removed.
+//!
+//! The same database has the record of which file holds each episode; see
+//! [`crate::records`].
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,12 +17,28 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::naming;
 use crate::opml::Podcast;
+use crate::records::Records;
 
 /// The database's file, in [`crate::settings::data_dir`].
 pub const DATABASE_FILE: &str = "podcasts.db";
 
 /// The layout of the database this version makes, in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+/// Added in version 2. `dir` is the podcast's folder and `folder` its last part.
+const EPISODES_TABLE: &str = "CREATE TABLE IF NOT EXISTS episodes (
+         id INTEGER PRIMARY KEY,
+         dir TEXT NOT NULL,
+         folder TEXT NOT NULL,
+         file_name TEXT NOT NULL,
+         guid TEXT,
+         url TEXT NOT NULL,
+         title TEXT NOT NULL,
+         published TEXT
+     );
+     CREATE INDEX IF NOT EXISTS episodes_dir ON episodes (dir);
+     CREATE INDEX IF NOT EXISTS episodes_folder ON episodes (folder);
+     PRAGMA user_version = 2;";
 
 /// A podcast in the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +89,7 @@ impl Library {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let new = version == 0;
         match version {
-            0 => conn.execute_batch(
+            0 => conn.execute_batch(&format!(
                 "BEGIN;
                  CREATE TABLE IF NOT EXISTS podcasts (
                      id INTEGER PRIMARY KEY,
@@ -79,13 +98,24 @@ impl Library {
                      folder TEXT NOT NULL,
                      selected INTEGER NOT NULL DEFAULT 1
                  );
-                 PRAGMA user_version = 1;
-                 COMMIT;",
-            )?,
+                 {EPISODES_TABLE}
+                 COMMIT;"
+            ))?,
+            1 => conn.execute_batch(&format!("BEGIN; {EPISODES_TABLE} COMMIT;"))?,
             SCHEMA_VERSION => {}
             _ => bail!("it was made by a newer version of the app"),
         }
         Ok(Self { conn, path, new })
+    }
+
+    /// The record of downloaded episodes, on a connection of its own for the
+    /// thread that downloads.
+    pub fn records(&self) -> anyhow::Result<Records> {
+        let library = match &self.path {
+            Some(path) => Self::open(path)?,
+            None => Self::in_memory()?,
+        };
+        Ok(Records::new(library.conn))
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -205,6 +235,24 @@ mod tests {
         let saved = library.podcasts().unwrap();
         let summary: Vec<(&str, &str)> = saved.iter().map(|p| (p.feed_url.as_str(), p.folder.as_str())).collect();
         assert_eq!(summary, [("https://e.com/2", "show (2)"), ("https://e.com/3", "Show")]);
+    }
+
+    #[test]
+    fn a_database_from_version_1_keeps_its_podcasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE_FILE);
+        let mut library = Library::open(&path).unwrap();
+        library.add(&[podcast("Show", "https://e.com/1")]).unwrap();
+        // As version 1.0.0 left it.
+        library.conn.execute_batch("DROP TABLE episodes; PRAGMA user_version = 1;").unwrap();
+        drop(library);
+
+        let library = Library::open(&path).unwrap();
+        assert!(!library.is_new());
+        assert_eq!(library.podcasts().unwrap().len(), 1);
+        let version: i64 = library.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(library.records().unwrap().sort_out(&[], dir.path(), naming::Scheme::Title).is_ok());
     }
 
     #[test]

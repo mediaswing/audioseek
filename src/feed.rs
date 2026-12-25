@@ -42,6 +42,8 @@ impl PubDate {
 pub struct Episode {
     pub title: String,
     pub url: String,
+    /// What the feed identifies it by: RSS's `<guid>` or Atom's `<id>`.
+    pub guid: Option<String>,
     /// The type the feed gives the file, such as `audio/mpeg`.
     pub mime: Option<String>,
     pub date: Option<PubDate>,
@@ -102,6 +104,7 @@ pub fn fetch(url: &str) -> anyhow::Result<Feed> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Title,
+    Guid,
     /// A date, ranked by how good a source it is: lower is better.
     Date(u8),
 }
@@ -113,6 +116,7 @@ type File = (String, Option<String>, Option<u64>);
 #[derive(Default)]
 struct Draft {
     title: String,
+    guid: Option<String>,
     /// The best date found so far, and how good a source it was: lower is better.
     date: Option<(u8, PubDate)>,
     enclosure: Option<File>,
@@ -131,7 +135,8 @@ impl Draft {
 
     fn finish(self) -> Option<Episode> {
         let (url, mime, length) = self.enclosure.or(self.media)?;
-        Some(Episode { title: self.title.trim().to_owned(), url, mime, date: self.date.map(|(_, d)| d), length })
+        let title = self.title.trim().to_owned();
+        Some(Episode { title, url, guid: self.guid, mime, date: self.date.map(|(_, d)| d), length })
     }
 }
 
@@ -171,6 +176,7 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
                 let plain = !e.name().as_ref().contains(':');
                 let wanted = match (&draft, name) {
                     (Some(_), "title") if plain => Some(Field::Title),
+                    (Some(_), "guid" | "id") if plain => Some(Field::Guid),
                     (Some(_), "pubDate" | "published" | "issued") => Some(Field::Date(0)),
                     (Some(_), "date") => Some(Field::Date(1)),
                     (Some(_), "updated") => Some(Field::Date(2)),
@@ -206,6 +212,13 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
                                 feed.title = Some(title.to_owned());
                             }
                         }
+                        (Field::Guid, Some(d)) => {
+                            let guid = text.trim();
+                            if d.guid.is_none() && !guid.is_empty() {
+                                d.guid = Some(guid.to_owned());
+                            }
+                        }
+                        (Field::Guid, None) => {}
                         (Field::Date(rank), Some(d)) => d.offer_date(rank, &text),
                         (Field::Date(_), None) => {}
                     }
@@ -475,6 +488,7 @@ mod tests {
   <item>
     <title><![CDATA[Episode 2: Rock & Roll]]></title>
     <itunes:title>Rock and Roll</itunes:title>
+    <guid isPermaLink="false"> ep-2 </guid>
     <pubDate>Tue, 05 Mar 2024 10:00:00 GMT</pubDate>
     <enclosure url="https://cdn.example.com/ep2.mp3?x=1&amp;y=2" length="123" type="audio/mpeg"/>
   </item>
@@ -495,6 +509,7 @@ mod tests {
                 Episode {
                     title: "Episode 2: Rock & Roll".into(),
                     url: "https://cdn.example.com/ep2.mp3?x=1&y=2".into(),
+                    guid: Some("ep-2".into()),
                     mime: Some("audio/mpeg".into()),
                     date: Some(PubDate { seconds: 36000, ..date(2024, 3, 5) }),
                     length: Some(123),
@@ -502,6 +517,7 @@ mod tests {
                 Episode {
                     title: "Episode 1 \u{2013} Café".into(),
                     url: "https://cdn.example.com/ep1.m4a".into(),
+                    guid: None,
                     mime: Some("audio/x-m4a".into()),
                     date: Some(PubDate { seconds: 36000, ..date(2024, 3, 4) }),
                     length: None,

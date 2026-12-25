@@ -9,6 +9,7 @@ mod naming;
 mod opml;
 mod output_log;
 mod package;
+mod records;
 mod settings;
 mod sounds;
 mod ui;

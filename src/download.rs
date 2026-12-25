@@ -8,9 +8,9 @@
 //! about. Downloading starts only when the user says yes.
 //!
 //! Each podcast gets the folder named for it in [`crate::library`], and each
-//! episode a file named by [`crate::naming`]. A file under an episode's name
-//! from an early, unreleased version is renamed to its new name first. An episode whose file
-//! is already there is skipped, so running it again only fetches what is new.
+//! episode a file named by [`crate::naming`]. An episode whose file is already
+//! there, going by [`crate::records`], is skipped, so running it again only
+//! fetches what is new.
 //! Files are written as `.part` first and renamed when complete, so a download
 //! that is stopped or fails never leaves a file that looks finished. Stopping
 //! deletes every `.part` file in the folders of the podcasts being downloaded.
@@ -26,7 +26,8 @@ use anyhow::Context;
 
 use crate::feed;
 use crate::library::Saved;
-use crate::naming::{self, Planned};
+use crate::naming::Scheme;
+use crate::records::{Records, Sorted, Waiting};
 use crate::worker::{Msg, Reporter, sentence};
 
 /// What a run did.
@@ -137,11 +138,20 @@ impl Control {
 }
 
 /// Starts downloading everything in `podcasts` into `folder`, each into its
-/// own folder inside it.
-pub fn start(rep: &Reporter, control: Arc<Control>, podcasts: Vec<Saved>, folder: PathBuf) {
+/// own folder inside it, with files named by `scheme`.
+pub fn start(
+    rep: &Reporter,
+    control: Arc<Control>,
+    records: Records,
+    podcasts: Vec<Saved>,
+    folder: PathBuf,
+    scheme: Scheme,
+) {
     let rep = rep.clone();
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&rep, &control, &podcasts, &folder)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&rep, &control, &records, &podcasts, &folder, scheme)
+        }));
         let summary = result.unwrap_or_else(|_| {
             let mut summary = Summary { stopped: true, ..Summary::default() };
             failed(&rep, &mut summary, "Something went wrong while downloading.".to_owned());
@@ -155,13 +165,20 @@ pub fn start(rep: &Reporter, control: Arc<Control>, podcasts: Vec<Saved>, folder
 }
 
 /// A podcast whose feed has been read, and the episodes of it still to download.
-struct Waiting<'a> {
+struct Job<'a> {
     podcast: &'a Saved,
     dir: PathBuf,
-    episodes: Vec<Planned>,
+    episodes: Vec<Waiting>,
 }
 
-fn run(rep: &Reporter, control: &Control, podcasts: &[Saved], folder: &Path) -> Summary {
+fn run(
+    rep: &Reporter,
+    control: &Control,
+    records: &Records,
+    podcasts: &[Saved],
+    folder: &Path,
+    scheme: Scheme,
+) -> Summary {
     let mut summary = Summary::default();
     // Every feed is read first, so the window can say how long it will take.
     let mut jobs = Vec::new();
@@ -185,15 +202,20 @@ fn run(rep: &Reporter, control: &Control, podcasts: &[Saved], folder: &Path) -> 
                 continue;
             }
         };
-        let planned = naming::plan(&feed.episodes);
         let dir = folder.join(&podcast.folder);
-        rename_old_files(&planned, &dir);
-        let (episodes, there): (Vec<Planned>, Vec<Planned>) =
-            planned.into_iter().partition(|p| !is_complete(&dir.join(&p.file_name)));
-        summary.skipped += there.len();
-        log::info!("{}: {} already downloaded, {} to download.", podcast.title, there.len(), episodes.len());
+        let Sorted { waiting: episodes, there } = match records.sort_out(&feed.episodes, &dir, scheme) {
+            Ok(sorted) => sorted,
+            Err(e) => {
+                log::warn!("Could not tell what is downloaded in {}: {e:#}", dir.display());
+                summary.failed += feed.episodes.len();
+                failed(rep, &mut summary, format!("{}: nothing was downloaded. {}", podcast.title, sentence(&e)));
+                continue;
+            }
+        };
+        summary.skipped += there;
+        log::info!("{}: {} already downloaded, {} to download.", podcast.title, there, episodes.len());
         if !episodes.is_empty() {
-            jobs.push(Waiting { podcast, dir, episodes });
+            jobs.push(Job { podcast, dir, episodes });
         }
     }
     if !summary.stopped && !jobs.is_empty() {
@@ -209,7 +231,7 @@ fn run(rep: &Reporter, control: &Control, podcasts: &[Saved], folder: &Path) -> 
             log::info!("Estimate: {estimate:?}");
             rep.send(Msg::Estimate(estimate));
             match control.wait_for_answer() {
-                Some(true) => download_all(rep, control, &jobs, &mut summary),
+                Some(true) => download_all(rep, control, records, &jobs, &mut summary),
                 Some(false) => summary.declined = true,
                 None => summary.stopped = true,
             }
@@ -246,10 +268,10 @@ fn remove_part_files(dir: &Path) {
     }
 }
 
-fn download_all(rep: &Reporter, control: &Control, jobs: &[Waiting], summary: &mut Summary) {
+fn download_all(rep: &Reporter, control: &Control, records: &Records, jobs: &[Job], summary: &mut Summary) {
     let count = jobs.len() as f32;
     for (index, job) in jobs.iter().enumerate() {
-        let Waiting { podcast, dir, episodes } = job;
+        let Job { podcast, dir, episodes } = job;
         let place = format!("Podcast {} of {}", index + 1, jobs.len());
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!("Could not make {}: {e}", dir.display());
@@ -257,14 +279,15 @@ fn download_all(rep: &Reporter, control: &Control, jobs: &[Waiting], summary: &m
             failed(rep, summary, format!("{}: the folder {} could not be made: {e}.", podcast.title, dir.display()));
             continue;
         }
-        for (number, episode) in episodes.iter().enumerate() {
+        for (number, Waiting { episode, record }) in episodes.iter().enumerate() {
             if control.should_stop() {
                 summary.stopped = true;
                 return;
             }
-            let path = dir.join(&episode.file_name);
+            let file_name = &record.file_name;
+            let path = dir.join(file_name);
             let label = format!("{place}, episode {} of {}", number + 1, episodes.len());
-            rep.send(Msg::Status(format!("Downloading {} from {}.", episode.file_name, podcast.title)));
+            rep.send(Msg::Status(format!("Downloading {file_name} from {}.", podcast.title)));
             let done_before = (index as f32 + number as f32 / episodes.len() as f32) / count;
             let share = 1.0 / count / episodes.len() as f32;
             let progress = |fraction: Option<f32>| {
@@ -274,23 +297,25 @@ fn download_all(rep: &Reporter, control: &Control, jobs: &[Waiting], summary: &m
                 };
                 rep.send(Msg::Progress(done_before + share * fraction.unwrap_or(0.0), text));
             };
-            match download(&episode.episode.url, &path, control, progress) {
+            // Recorded first, so that a finished file is always in the record.
+            let result =
+                records.save(&mut record.clone(), dir).and_then(|()| download(&episode.url, &path, control, progress));
+            match result {
                 Ok(true) => {
                     summary.downloaded += 1;
-                    rep.send(Msg::Downloaded(format!("{}: downloaded {}.", podcast.title, episode.file_name)));
+                    rep.send(Msg::Downloaded(format!("{}: downloaded {file_name}.", podcast.title)));
                 }
                 Ok(false) => {
                     summary.stopped = true;
                     return;
                 }
                 Err(e) => {
-                    log::warn!("Could not download {}: {e:#}", episode.episode.url);
+                    log::warn!("Could not download {}: {e:#}", episode.url);
                     summary.failed += 1;
                     let text = format!(
-                        "{}: {} ({}) could not be downloaded. {}",
+                        "{}: {file_name} ({}) could not be downloaded. {}",
                         podcast.title,
-                        episode.file_name,
-                        episode.episode.title,
+                        episode.title,
                         sentence(&e)
                     );
                     failed(rep, summary, text);
@@ -464,28 +489,6 @@ fn failed(rep: &Reporter, summary: &mut Summary, text: String) {
     rep.send(Msg::Failed(text));
 }
 
-/// Renames each episode's file from the name an early version gave it to its name now,
-/// so it isn't downloaded again. One that can't be renamed is left alone, and
-/// its episode is downloaded under the new name.
-fn rename_old_files(planned: &[Planned], dir: &Path) {
-    for episode in planned {
-        let Some(old_name) = &episode.old_name else { continue };
-        let (old, new) = (dir.join(old_name), dir.join(&episode.file_name));
-        if !is_complete(&old) || new.exists() {
-            continue;
-        }
-        match std::fs::rename(&old, &new) {
-            Ok(()) => log::info!("Renamed {} to {}", old.display(), episode.file_name),
-            Err(e) => log::warn!("Could not rename {} to {}: {e}", old.display(), episode.file_name),
-        }
-    }
-}
-
-/// Whether a finished download is already at `path`.
-fn is_complete(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
-}
-
 /// Downloads `url` to `path`. Returns `false` if stopped first, leaving nothing behind.
 fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<f32>)) -> anyhow::Result<bool> {
     let parsed = url::Url::parse(url).context("the episode's address isn't a web address")?;
@@ -649,38 +652,10 @@ fn wait<T>(rx: &Receiver<T>, control: &Control, patience: Duration) -> Wait<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feed::{Episode, PubDate};
+    use crate::feed::Episode;
 
-    #[test]
-    fn renames_files_named_as_early_versions_did() {
-        let episode = |url: &str, hour: u32| Episode {
-            title: "Episode".into(),
-            url: url.into(),
-            mime: None,
-            date: Some(PubDate { year: 2024, month: 3, day: 5, seconds: hour * 3600 }),
-            length: None,
-        };
-        // Newest first, as feeds have them.
-        let planned = naming::plan(&[
-            episode("https://e.com/c.mp3", 20),
-            episode("https://e.com/b.mp3", 14),
-            episode("https://e.com/a.mp3", 8),
-        ]);
-        let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str| dir.path().join(name);
-        std::fs::write(file("2024-03-05.mp3"), b"a").unwrap();
-        // Left from a download that never finished.
-        std::fs::write(file("2024-03-05 (2).mp3"), b"").unwrap();
-        // Downloaded under both names: the new one is kept as it is.
-        std::fs::write(file("2024-03-05 (3).mp3"), b"c old").unwrap();
-        std::fs::write(file("05-03-24-20-00.mp3"), b"c new").unwrap();
-
-        rename_old_files(&planned, dir.path());
-        assert_eq!(std::fs::read(file("05-03-24-08-00.mp3")).unwrap(), b"a");
-        assert!(!file("2024-03-05.mp3").exists());
-        assert!(!file("05-03-24-14-00.mp3").exists(), "an empty file isn't a download");
-        assert_eq!(std::fs::read(file("05-03-24-20-00.mp3")).unwrap(), b"c new");
-        assert!(file("2024-03-05 (3).mp3").exists());
+    fn records() -> Records {
+        crate::library::Library::in_memory().unwrap().records().unwrap()
     }
 
     #[test]
@@ -696,7 +671,8 @@ mod tests {
 
     #[test]
     fn says_how_long_the_downloads_will_take() {
-        let episode = |length| Episode { title: String::new(), url: String::new(), mime: None, date: None, length };
+        let episode =
+            |length| Episode { title: String::new(), url: String::new(), guid: None, mime: None, date: None, length };
         let (a, b, c) = (episode(Some(40_000_000)), episode(Some(60_000_000)), episode(None));
         let fast = Speed { bytes_per_second: 1_000_000.0, start_seconds: 0.5 };
 
@@ -759,7 +735,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let rep = Reporter::new(tx, egui::Context::default());
 
-        let summary = run(&rep, &control, &[podcast], dir.path());
+        let summary = run(&rep, &control, &records(), &[podcast], dir.path(), Scheme::DateTime);
         assert!(summary.stopped);
         let left: Vec<_> = std::fs::read_dir(&show).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["05-03-24-08-00.mp3"], "finished episodes are kept");
@@ -810,7 +786,14 @@ mod tests {
             Saved { id: 1, title: "Show".into(), feed_url: stalling_server(), folder: "Show".into(), selected: true };
         let (tx, _rx) = std::sync::mpsc::channel();
         let control = Arc::new(Control::default());
-        start(&Reporter::new(tx, egui::Context::default()), control.clone(), vec![podcast], dir.path().to_owned());
+        start(
+            &Reporter::new(tx, egui::Context::default()),
+            control.clone(),
+            records(),
+            vec![podcast],
+            dir.path().to_owned(),
+            Scheme::DateTime,
+        );
         std::thread::sleep(Duration::from_millis(300));
         assert!(!control.wait_until_finished(Duration::from_millis(100)), "still reading the feed");
         // As the window does when it closes.
@@ -867,7 +850,7 @@ mod tests {
         let control = Arc::new(Control::default());
         let running = {
             let control = control.clone();
-            std::thread::spawn(move || run(&rep, &control, &[podcast], &folder))
+            std::thread::spawn(move || run(&rep, &control, &records(), &[podcast], &folder, Scheme::DateTime))
         };
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).expect("the speed is never measured") {

@@ -4,6 +4,7 @@ use egui::Ui;
 
 use super::widgets::{dropdown, full_checkbox, heading};
 use super::{App, appearance};
+use crate::naming::Scheme;
 use crate::settings::{self, Appearance};
 
 impl App {
@@ -24,6 +25,22 @@ impl App {
             self.settings.play_sounds = play;
             self.save_settings_then(if play { "Sounds are on." } else { "Sounds are off." }.to_owned());
         }
+    }
+
+    fn naming_section(&mut self, ui: &mut Ui) {
+        heading(ui, "Episode Files", 3);
+        let names: Vec<String> = Scheme::ALL.iter().map(|s| format!("{}: {}", s.label(), s.example())).collect();
+        let mut index = Scheme::ALL.iter().position(|s| *s == self.settings.naming).unwrap_or(0);
+        if dropdown(ui, "naming", "Name episodes by", &names, &mut index) {
+            self.settings.naming = Scheme::ALL[index];
+            // Downloads already going keep the names they started with.
+            let when = if self.general.job.is_some() { ", from the next time you download" } else { "" };
+            self.save_settings_then(format!(
+                "Episodes will be named by {}{when}.",
+                self.settings.naming.label().to_lowercase()
+            ));
+        }
+        ui.label("Episodes already downloaded are renamed to match the next time you press Download All.");
     }
 
     fn where_kept_section(&mut self, ui: &mut Ui) {
@@ -50,6 +67,8 @@ impl App {
     pub(super) fn show_settings(&mut self, ui: &mut Ui) {
         heading(ui, "Settings", 2);
         self.appearance_section(ui);
+        ui.add_space(8.0);
+        self.naming_section(ui);
         ui.add_space(8.0);
         self.where_kept_section(ui);
         ui.add_space(8.0);

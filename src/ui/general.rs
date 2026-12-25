@@ -142,6 +142,10 @@ impl App {
         if let Err(e) = std::fs::create_dir_all(&folder) {
             return self.set_error(format!("The folder {} could not be made: {e}.", folder.display()));
         }
+        let records = match self.library.records() {
+            Ok(records) => records,
+            Err(e) => return self.set_error(worker::sentence(&e)),
+        };
         let control = Arc::new(Control::default());
         self.general.job = Some(control.clone());
         self.general.paused = false;
@@ -150,7 +154,7 @@ impl App {
             "Reading the feeds of {} to see what there is to download.",
             plural(ticked.len(), "podcast")
         ));
-        download::start(&self.rep, control, ticked, folder);
+        download::start(&self.rep, control, records, ticked, folder, self.settings.naming);
     }
 
     /// Every feed has been read: says what there is to download and how long
