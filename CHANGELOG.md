@@ -18,4 +18,5 @@ notes.
 
 ### Security
 
-- Updated the `zbus` library, used on Ubuntu, to fix RUSTSEC-2026-0724.
+- Updated the `zbus` and `zvariant` libraries, used on Ubuntu, to fix
+  RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
