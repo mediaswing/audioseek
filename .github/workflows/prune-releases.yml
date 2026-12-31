@@ -1,0 +1,62 @@
+# Deletes published releases more than 28 days old, once a day. The latest
+# release is always kept, however old it is, because the README's download link
+# and the app's check for updates (src/update.rs) both need it. Version tags are
+# kept too, so the source of every release stays available.
+#
+# To see what would be deleted without deleting it, run this by hand from the
+# Actions tab, which is a dry run unless the box is unticked.
+
+name: Prune old releases
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would be deleted
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prune-releases
+
+jobs:
+  prune:
+    name: Delete releases older than 28 days
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          KEEP_DAYS: 28
+        run: |
+          set -euo pipefail
+          releases=$(gh release list --limit 1000 --exclude-drafts --json tagName,publishedAt,isLatest)
+          # Without a known latest release to keep, delete nothing.
+          if ! jq -e 'any(.[]; .isLatest)' <<< "$releases" > /dev/null; then
+            echo "No latest release found, so nothing was deleted."
+            exit 0
+          fi
+          old=$(jq -r --argjson days "$KEEP_DAYS" '
+            .[] | select((.isLatest | not)
+              and (.publishedAt | fromdateiso8601) < (now - $days * 86400))
+            | .tagName' <<< "$releases")
+          if [ -z "$old" ]; then
+            echo "No releases to delete."
+            exit 0
+          fi
+          while IFS= read -r tag; do
+            if [ "$DRY_RUN" = true ]; then
+              echo "Would delete $tag"
+            else
+              gh release delete "$tag" --yes < /dev/null
+              echo "Deleted $tag"
+            fi
+          done <<< "$old"
