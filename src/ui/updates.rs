@@ -8,6 +8,7 @@ use egui::Ui;
 
 use super::App;
 use super::widgets::{dropdown_with_button, heading};
+use crate::i18n::t;
 use crate::update::{self, Version};
 use crate::worker;
 
@@ -33,10 +34,10 @@ impl App {
 
     pub(super) fn check_for_updates_now(&mut self) {
         if self.updates.checking_for_updates {
-            return self.set_info("Already checking for updates.");
+            return self.set_info(t!("updates-already-checking"));
         }
         self.updates.checking_for_updates = true;
-        self.set_info("Checking for updates.");
+        self.set_info(t!("updates-checking"));
         worker::check_for_update(&self.rep, true);
     }
 
@@ -49,65 +50,63 @@ impl App {
                 // Checking by hand happens on the Settings tab, beside the link.
                 if !requested
                     && self.ask().confirm(
-                        "Update available",
-                        &format!(
-                            "Version {newer} of {} is available. You have {current}.\n\nOpen the download page in \
-                             your web browser?",
-                            crate::APP_TITLE
+                        &t!("updates-title"),
+                        &t!(
+                            "updates-question",
+                            newer = newer.to_string(),
+                            app = crate::APP_TITLE,
+                            current = current.to_string(),
                         ),
                     )
                 {
                     self.updates.open_downloads = true;
-                    return self
-                        .set_info(format!("Opening the download page for version {newer} in your web browser."));
+                    return self.set_info(t!("updates-opening", newer = newer.to_string()));
                 }
                 // At startup, a problem already in the status bar matters more.
                 if requested || !self.status.error {
-                    self.set_info(format!(
-                        "Version {newer} of {} is available. You have {current}. The Updates section of the \
-                         Settings tab has a link to download it.",
-                        crate::APP_TITLE
+                    self.set_info(t!(
+                        "updates-available",
+                        newer = newer.to_string(),
+                        app = crate::APP_TITLE,
+                        current = current.to_string(),
                     ));
                 }
             }
             Ok(None) => {
                 self.updates.newer_version = None;
                 if requested {
-                    self.set_success(format!("You have the latest version, {current}."));
+                    self.set_success(t!("updates-latest", current = current.to_string()));
                 }
             }
             // At startup, a failed check isn't worth interrupting anyone for.
-            Err(e) if requested => self.set_error(format!("Could not check for updates. {e}")),
+            Err(e) if requested => self.set_error(t!("updates-failed", reason = e)),
             Err(_) => {}
         }
     }
 
     pub(super) fn updates_section(&mut self, ui: &mut Ui) {
-        heading(ui, "Updates", 3);
+        heading(ui, &t!("updates-heading"), 3);
         let current = Version::current();
         let about = match self.updates.newer_version {
-            Some(newer) => format!("This is version {current}. Version {newer} is available."),
-            None => format!("This is version {current}."),
+            Some(newer) => t!("updates-version-newer", current = current.to_string(), newer = newer.to_string()),
+            None => t!("updates-version", current = current.to_string()),
         };
         ui.label(about);
         if let Some(newer) = self.updates.newer_version {
             // Opens in the web browser. Hovering shows where it goes.
-            let link = format!("Download version {newer} from GitHub");
+            let link = t!("updates-link", newer = newer.to_string());
             ui.vertical_centered(|ui| ui.hyperlink_to(link, update::RELEASES_URL));
         }
-        let options = [
-            "Yes, ask GitHub for the latest version number when the app starts".to_owned(),
-            "No, only check when I press the button".to_owned(),
-        ];
+        let options = [t!("updates-yes"), t!("updates-no")];
         let mut index = usize::from(!self.settings.check_updates);
         let row = dropdown_with_button(
             ui,
             "check_updates",
-            "Check for updates when the app starts",
+            &t!("updates-label"),
             &options,
             &mut index,
             "check_now",
-            "Check for updates now",
+            &t!("updates-check"),
         );
         if row.changed {
             self.settings.check_updates = index == 0;

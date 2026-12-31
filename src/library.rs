@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::i18n::t;
 use crate::naming;
 use crate::opml::Podcast;
 use crate::records::Records;
@@ -81,10 +82,13 @@ pub struct Library {
 impl Library {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("{} could not be made", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| t!("error-path-not-made", path = dir.display().to_string()))?;
         }
-        let conn = Connection::open(path).with_context(|| format!("{} could not be opened", path.display()))?;
-        Self::set_up(conn, Some(path.to_owned())).with_context(|| format!("{} could not be used", path.display()))
+        let conn =
+            Connection::open(path).with_context(|| t!("error-path-not-opened", path = path.display().to_string()))?;
+        Self::set_up(conn, Some(path.to_owned()))
+            .with_context(|| t!("error-path-not-used", path = path.display().to_string()))
     }
 
     /// A database that is gone when the app closes.
@@ -112,7 +116,7 @@ impl Library {
             ))?,
             1 => conn.execute_batch(&format!("BEGIN; {EPISODES_TABLE} COMMIT;"))?,
             SCHEMA_VERSION => {}
-            _ => bail!("it was made by a newer version of the app"),
+            _ => bail!(t!("error-newer-library")),
         }
         Ok(Self { conn, path, new })
     }

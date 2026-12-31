@@ -5,6 +5,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 
 use super::widgets::{full_button, heading, stable_scope, text_area};
 use super::{App, Tab};
+use crate::i18n::t;
 
 pub(super) const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 pub(super) const DOWNLOAD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
@@ -26,23 +27,23 @@ pub(super) fn tab(tab: Tab) -> KeyboardShortcut {
 }
 
 /// Every shortcut and what it does, as (keys, action), in the README's order.
-pub(super) fn describe(ctx: &egui::Context) -> Vec<(String, &'static str)> {
+pub(super) fn describe(ctx: &egui::Context) -> Vec<(String, String)> {
     let keys = |shortcuts: &[KeyboardShortcut]| {
         shortcuts.iter().map(|shortcut| ctx.format_shortcut(shortcut)).collect::<Vec<_>>().join(", ")
     };
     vec![
-        ("Tab, Shift+Tab".to_owned(), "Move between controls"),
-        ("Space, Enter".to_owned(), "Press the control with the focus"),
-        (keys(&Tab::ALL.map(tab)), "Go to General, Podcasts, Settings or Playback"),
-        (keys(&[OPEN]), "Choose an OPML file"),
-        (keys(&[DOWNLOAD]), "Download every episode"),
-        (keys(&[PAUSE]), "Pause or resume downloading"),
-        (keys(&[STOP]), "Stop downloading, after asking; close a dropdown list or the keyboard shortcuts"),
-        (keys(&[SHOW_SHORTCUTS]), "Show or hide the keyboard shortcuts"),
-        (keys(&[REPEAT_STATUS]), "Say the status message again"),
-        ("Up, Down, Home, End, or a letter".to_owned(), "Change the choice in a dropdown"),
-        ("Alt+Down (Option+Down on a Mac)".to_owned(), "Open a dropdown's list; Alt+Up closes it"),
-        (keys(&[ZOOM_IN, ZOOM_OUT, ZOOM_RESET]), "Make everything larger or smaller, or reset it"),
+        (t!("shortcut-move-keys"), t!("shortcut-move")),
+        (t!("shortcut-press-keys"), t!("shortcut-press")),
+        (keys(&Tab::ALL.map(tab)), t!("shortcut-tabs")),
+        (keys(&[OPEN]), t!("shortcut-open")),
+        (keys(&[DOWNLOAD]), t!("shortcut-download")),
+        (keys(&[PAUSE]), t!("shortcut-pause")),
+        (keys(&[STOP]), t!("shortcut-stop")),
+        (keys(&[SHOW_SHORTCUTS]), t!("shortcut-shortcuts")),
+        (keys(&[REPEAT_STATUS]), t!("shortcut-repeat")),
+        (t!("shortcut-choice-keys"), t!("shortcut-choice")),
+        (t!("shortcut-dropdown-keys"), t!("shortcut-dropdown")),
+        (keys(&[ZOOM_IN, ZOOM_OUT, ZOOM_RESET]), t!("shortcut-zoom")),
     ]
 }
 
@@ -66,23 +67,23 @@ impl App {
         self.shortcuts_open = false;
         match self.focus_before_shortcuts.take() {
             Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
-            None => self.focus_wanted = Some(self.tab.name()),
+            None => self.focus_wanted = Some(self.tab.key()),
         }
     }
 
     /// Takes the place of the selected tab's controls while it is open. The text
     /// is in a read-only box so a screen reader can go through it line by line.
     pub(super) fn shortcuts_view(&mut self, ui: &mut Ui) {
-        heading(ui, "Keyboard Shortcuts", 2);
-        let lines: Vec<String> =
-            describe(ui.ctx()).into_iter().map(|(keys, action)| format!("{keys}: {action}")).collect();
-        let list = stable_scope(ui, "shortcuts", |ui| {
-            text_area(ui, "Keyboard shortcuts, one on each line", &lines.join("\n"))
-        });
+        heading(ui, &t!("shortcuts-heading"), 2);
+        let lines: Vec<String> = describe(ui.ctx())
+            .into_iter()
+            .map(|(keys, action)| t!("shortcuts-line", keys = keys, action = action))
+            .collect();
+        let list = stable_scope(ui, "shortcuts", |ui| text_area(ui, &t!("shortcuts-label"), &lines.join("\n")));
         if self.wants_focus("shortcuts") {
             list.request_focus();
         }
-        if full_button(ui, "close_shortcuts", "Close keyboard shortcuts", Some(&SHOW_SHORTCUTS)).clicked() {
+        if full_button(ui, "close_shortcuts", &t!("shortcuts-close"), Some(&SHOW_SHORTCUTS)).clicked() {
             self.close_shortcuts(ui.ctx());
         }
     }

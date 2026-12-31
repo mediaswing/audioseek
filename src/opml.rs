@@ -7,6 +7,8 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use quick_xml::events::{BytesStart, Event};
 
+use crate::i18n::t;
+
 /// One podcast from the OPML file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Podcast {
@@ -19,15 +21,16 @@ pub struct Podcast {
 const MAX_OPML_BYTES: u64 = 20 * 1024 * 1024;
 
 pub fn read(path: &Path) -> anyhow::Result<Vec<Podcast>> {
-    let size = std::fs::metadata(path).with_context(|| format!("{} could not be opened", path.display()))?.len();
+    let size =
+        std::fs::metadata(path).with_context(|| t!("error-path-not-opened", path = path.display().to_string()))?.len();
     if size > MAX_OPML_BYTES {
-        bail!("{} is too large to be an OPML file", path.display());
+        bail!(t!("error-opml-too-large", path = path.display().to_string()));
     }
-    let bytes = std::fs::read(path).with_context(|| format!("{} could not be read", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| t!("error-path-not-read", path = path.display().to_string()))?;
     let text = String::from_utf8_lossy(&bytes);
     let podcasts = parse(text.trim_start_matches('\u{feff}'))?;
     if podcasts.is_empty() {
-        bail!("{} lists no podcast feeds", path.display());
+        bail!(t!("error-opml-empty", path = path.display().to_string()));
     }
     Ok(podcasts)
 }
@@ -38,7 +41,7 @@ pub fn parse(xml: &str) -> anyhow::Result<Vec<Podcast>> {
     let mut podcasts: Vec<Podcast> = Vec::new();
     let mut seen_opml = false;
     loop {
-        match reader.read_event().context("this isn't a valid OPML file")? {
+        match reader.read_event().with_context(|| t!("error-opml-invalid"))? {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.local_name();
                 if name.as_ref().eq_ignore_ascii_case("opml") {
@@ -55,7 +58,7 @@ pub fn parse(xml: &str) -> anyhow::Result<Vec<Podcast>> {
         }
     }
     if !seen_opml {
-        bail!("this isn't an OPML file");
+        bail!(t!("error-not-opml"));
     }
     Ok(podcasts)
 }

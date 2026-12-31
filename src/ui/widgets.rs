@@ -368,8 +368,13 @@ pub fn dropdown_with_button(
 fn combo_box(ui: &mut Ui, salt: &str, label: egui::Id, options: &[String], selected: &mut usize, width: f32) -> bool {
     let mut changed = false;
     let current = options.get(*selected).cloned().unwrap_or_default();
-    let combo =
-        egui::ComboBox::from_id_salt(salt).width(width).height(400.0).selected_text(current).show_ui(ui, |ui| {
+    // A choice too long for one line wraps onto more, rather than making the
+    // dropdown wider than `width` and pushing what is beside it off the window.
+    let size = egui::vec2(width, CONTROL_HEIGHT);
+    let combo = ui.allocate_ui_with_layout(size, *ui.layout(), |ui| {
+        ui.set_max_width(width);
+        let combo = egui::ComboBox::from_id_salt(salt).width(width).height(400.0).wrap();
+        combo.selected_text(current).show_ui(ui, |ui| {
             for (i, option) in options.iter().enumerate() {
                 let resp = ui.add_sized(
                     [ui.available_width(), CONTROL_HEIGHT],
@@ -380,7 +385,9 @@ fn combo_box(ui: &mut Ui, salt: &str, label: egui::Id, options: &[String], selec
                     changed = true;
                 }
             }
-        });
+        })
+    });
+    let combo = combo.inner;
     let resp = combo.response.labelled_by(label);
     let popup_open = combo.inner.is_some();
     // Where egui keeps whether this dropdown's list is open.

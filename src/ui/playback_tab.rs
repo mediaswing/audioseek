@@ -8,7 +8,7 @@ use egui::Ui;
 
 use super::widgets::{RowButton, button_row, dropdown, heading};
 use super::{App, Tab};
-use crate::download::plural;
+use crate::i18n::{t, yes_no};
 use crate::library::Library;
 use crate::player::{PastEnd, is_audio};
 use crate::worker;
@@ -101,21 +101,21 @@ impl App {
 
     fn play(&mut self) {
         let Some(mut file) = self.playback.episodes.get(self.playback.selected).cloned() else {
-            return self.set_error("There is no episode to play. Download some on the General tab first.");
+            return self.set_error(t!("playback-no-episode"));
         };
         let mut from = Duration::ZERO;
         if let Some(playing) = &mut self.playback.playing
             && playing.file.is(&file)
         {
             if !playing.paused {
-                let text = format!("{} is already playing.", playing.name);
+                let text = t!("playback-already-playing", episode = playing.name.as_str());
                 return self.set_info(text);
             }
             match playing.interrupted {
                 Some(place) => from = place,
                 None => {
                     playing.paused = false;
-                    let text = format!("Playing {}.", playing.name);
+                    let text = t!("playback-playing", episode = playing.name.as_str());
                     self.audio.set_paused(false);
                     return self.set_info(text);
                 }
@@ -125,7 +125,7 @@ impl App {
         file.path = self.locate(&file);
         match self.audio.open(&file.path, from, false) {
             Ok(total) => {
-                self.set_info(format!("Playing {name}."));
+                self.set_info(t!("playback-playing", episode = name.as_str()));
                 self.playback.playing = Some(Playing { file, name, total, paused: false, interrupted: None });
             }
             // Moved forward past it while the output device was gone.
@@ -134,7 +134,7 @@ impl App {
                 log::warn!("Could not play {}: {e:#}", file.path.display());
                 // It may have been deleted since the list was made.
                 self.refresh_episodes();
-                self.set_error(format!("{name} could not be played. {}", worker::sentence(&e)));
+                self.set_error(t!("playback-failed", episode = name, reason = worker::sentence(&e)));
             }
         }
     }
@@ -142,22 +142,22 @@ impl App {
     fn pause_playback(&mut self) {
         let Some(playing) = &mut self.playback.playing else { return self.nothing_playing() };
         if playing.paused {
-            return self.set_info("Already paused. Press Play to carry on.");
+            return self.set_info(t!("playback-already-paused"));
         }
         playing.paused = true;
         self.audio.set_paused(true);
         let place = clock(self.audio.position());
-        self.set_info(format!("Paused at {place}."));
+        self.set_info(t!("playback-paused", position = place));
     }
 
     fn stop_playback(&mut self) {
         let Some(playing) = self.playback.playing.take() else { return self.nothing_playing() };
         self.audio.close();
-        self.set_info(format!("Stopped {}.", playing.name));
+        self.set_info(t!("playback-stopped", episode = playing.name));
     }
 
     fn nothing_playing(&mut self) {
-        self.set_error("Nothing is playing. Choose an episode and press Play first.");
+        self.set_error(t!("playback-nothing"));
     }
 
     /// Moves back or forward. Going past the start goes to the start, and going
@@ -175,20 +175,27 @@ impl App {
                 Err(e) if forward && e.is::<PastEnd>() => return self.playback_finished(),
                 Err(e) => {
                     log::warn!("Could not move to {} in {}: {e:#}", clock(to), path.display());
-                    return self.set_error(format!("Could not move from {}. {}", clock(now), worker::sentence(&e)));
+                    return self.set_error(t!(
+                        "playback-not-moved",
+                        position = clock(now),
+                        reason = worker::sentence(&e)
+                    ));
                 }
             }
         } else if let Some(playing) = &mut self.playback.playing {
             playing.interrupted = Some(to);
         }
-        let direction = if forward { "Forward" } else { "Back" };
-        self.set_info(format!("{direction} to {}.", clock(to)));
+        self.set_info(if forward {
+            t!("playback-moved-forward", position = clock(to))
+        } else {
+            t!("playback-moved-back", position = clock(to))
+        });
     }
 
     fn playback_finished(&mut self) {
         self.audio.close();
         if let Some(playing) = self.playback.playing.take() {
-            self.set_info(format!("Finished playing {}.", playing.name));
+            self.set_info(t!("playback-finished", episode = playing.name));
         }
     }
 
@@ -204,7 +211,7 @@ impl App {
             playing.paused = true;
             playing.interrupted = Some(self.audio.position());
             self.audio.close();
-            return self.set_error("Paused, because the audio output device stopped working. Press Play to carry on.");
+            return self.set_error(t!("playback-device-lost"));
         }
         if self.audio.finished() {
             return self.playback_finished();
@@ -215,31 +222,38 @@ impl App {
     /// What is playing and how far it has got. Not a live region, so screen
     /// readers read it when asked rather than talking over the episode.
     fn now_playing(&self) -> String {
-        let Some(playing) = &self.playback.playing else { return "Nothing is playing.".to_owned() };
-        let state = if playing.paused { "Paused" } else { "Playing" };
+        let Some(playing) = &self.playback.playing else { return t!("now-playing-nothing") };
+        let paused = yes_no(playing.paused);
+        let episode = playing.name.as_str();
         let position = playing.interrupted.unwrap_or_else(|| self.audio.position());
         // The length a file claims can fall short.
         let total = playing.total.filter(|total| *total >= position);
-        let of = total.map(|total| format!(" of {}", clock(total))).unwrap_or_default();
-        format!("{state}: {}, {}{of}.", playing.name, clock(position))
+        let position = clock(position);
+        match total.map(clock) {
+            Some(total) => {
+                t!("now-playing-of", paused = paused, episode = episode, position = position, total = total)
+            }
+            None => t!("now-playing", paused = paused, episode = episode, position = position),
+        }
     }
 
     pub(super) fn show_playback(&mut self, ui: &mut Ui) {
-        heading(ui, Tab::Playback.name(), 2);
+        heading(ui, &Tab::Playback.name(), 2);
         if self.podcasts.is_empty() {
-            ui.label("No podcasts yet. Choose an OPML file on the General tab to add the podcasts in it.");
+            ui.label(t!("playback-no-podcasts"));
         } else {
             self.episode_dropdowns(ui);
         }
         let button = |action, salt, text| RowButton { action, salt, text, shortcut: None };
-        let back = format!("Back {} seconds", BACK.as_secs());
-        let forward = format!("Forward {} seconds", FORWARD.as_secs());
+        let (play, pause, stop) = (t!("play"), t!("pause"), t!("stop"));
+        let back = t!("playback-back", seconds = BACK.as_secs());
+        let forward = t!("playback-forward", seconds = FORWARD.as_secs());
         let pressed = button_row(
             ui,
             &[
-                button(Action::Play, "playback_play", "Play"),
-                button(Action::Pause, "playback_pause", "Pause"),
-                button(Action::Stop, "playback_stop", "Stop"),
+                button(Action::Play, "playback_play", &play),
+                button(Action::Pause, "playback_pause", &pause),
+                button(Action::Stop, "playback_stop", &stop),
                 button(Action::Back, "playback_back", &back),
                 button(Action::Forward, "playback_forward", &forward),
             ],
@@ -258,20 +272,17 @@ impl App {
     fn episode_dropdowns(&mut self, ui: &mut Ui) {
         let names: Vec<String> = self.podcasts.iter().map(|p| self.podcast_name(p)).collect();
         let mut index = self.podcasts.iter().position(|p| Some(p.id) == self.playback.podcast).unwrap_or(0);
-        if dropdown(ui, "playback_podcast", "Podcast", &names, &mut index) {
+        if dropdown(ui, "playback_podcast", &t!("playback-podcast"), &names, &mut index) {
             self.playback.podcast = Some(self.podcasts[index].id);
             self.refresh_episodes();
-            let count = match self.playback.episodes.len() {
-                0 => "No episodes".to_owned(),
-                count => plural(count, "episode"),
-            };
-            self.set_info(format!("{count} of {} downloaded.", names[index]));
+            let count = self.playback.episodes.len();
+            self.set_info(t!("playback-count", episodes = count, podcast = names[index].as_str()));
         }
         if self.playback.episodes.is_empty() {
-            ui.label("No episodes of this podcast have been downloaded.");
+            ui.label(t!("playback-no-episodes"));
         } else {
             let state = &mut self.playback;
-            dropdown(ui, "playback_episode", "Episode, newest first", &state.names, &mut state.selected);
+            dropdown(ui, "playback_episode", &t!("playback-episode"), &state.names, &mut state.selected);
         }
     }
 }

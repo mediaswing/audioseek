@@ -14,6 +14,7 @@ use anyhow::Context;
 use rusqlite::{Connection, Row, params};
 
 use crate::feed::Episode;
+use crate::i18n::t;
 use crate::naming::{self, Namer, Scheme};
 
 /// An episode and the name of its file.
@@ -157,7 +158,7 @@ impl Records {
                 }
             }
         }
-        transaction.commit().context(NOT_SAVED)?;
+        transaction.commit().with_context(|| t!("error-records-unsaved"))?;
 
         let mut namer = Namer::default();
         claimed.iter().for_each(|name| namer.take(name));
@@ -202,7 +203,7 @@ impl Records {
             .and_then(|mut s| {
                 s.execute(params![id, dir.to_string_lossy(), folder, file_name, guid, url, title, published])
             })
-            .context(NOT_SAVED)?;
+            .with_context(|| t!("error-records-unsaved"))?;
         if record.id.is_none() {
             record.id = Some(self.conn.last_insert_rowid());
         }
@@ -251,11 +252,9 @@ impl Records {
             let mut statement = self.conn.prepare_cached(&format!("SELECT {COLUMNS} FROM episodes WHERE {which}"))?;
             statement.query_map(rusqlite::params_from_iter(values), Record::read)?.collect()
         };
-        read().context("the record of downloaded episodes could not be read")
+        read().with_context(|| t!("error-records-unread"))
     }
 }
-
-const NOT_SAVED: &str = "the record of downloaded episodes could not be saved";
 
 /// The record of each episode, if it has one, in the order of `episodes`. No
 /// record is given to two episodes, and the surest matches are made first.

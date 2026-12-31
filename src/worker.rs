@@ -6,6 +6,7 @@
 use std::sync::mpsc::Sender;
 
 use crate::download::{Estimate, Summary};
+use crate::i18n::t;
 use crate::update::{self, Version};
 
 pub enum Msg {
@@ -51,7 +52,7 @@ pub fn sentence(error: &anyhow::Error) -> String {
     let mut chars = text.chars();
     let mut out: String = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => "Something went wrong".to_owned(),
+        None => t!("something-went-wrong"),
     };
     if !out.ends_with(['.', '!', '?']) {
         out.push('.');
@@ -64,8 +65,8 @@ pub fn sentence(error: &anyhow::Error) -> String {
 pub fn check_for_update(rep: &Reporter, requested: bool) {
     let rep = rep.clone();
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(update::latest)
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong; the debug log has the details")));
+        let result =
+            std::panic::catch_unwind(update::latest).unwrap_or_else(|_| Err(anyhow::anyhow!(t!("error-crashed"))));
         let result = result.map(update::newer).map_err(|e| {
             // Being offline is common and no fault of the app's.
             log::info!("Checking for updates failed: {e:#}");

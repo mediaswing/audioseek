@@ -4,6 +4,7 @@
 use egui::style::{Selection, WidgetVisuals};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Theme, Visuals};
 
+use crate::i18n::t;
 use crate::settings::Appearance;
 
 const MEDIUM: &str = "Ubuntu-Medium";
@@ -15,24 +16,26 @@ const YELLOW: Color32 = Color32::from_rgb(255, 212, 0);
 const NAVY: Color32 = Color32::from_rgb(0, 40, 120);
 
 impl Appearance {
-    pub fn label(self) -> &'static str {
+    /// Its name and what it looks like, for the Settings tab.
+    pub fn description(self) -> String {
         match self {
-            Appearance::Standard => "Standard",
-            Appearance::HighContrast => "High Contrast",
+            Appearance::Standard => t!("appearance-standard"),
+            Appearance::HighContrast => t!("appearance-high-contrast"),
         }
     }
 
-    pub fn description(self) -> &'static str {
+    /// The status bar's words for changing to it.
+    pub fn chosen(self) -> String {
         match self {
-            Appearance::Standard => "Light colours, medium-weight text",
-            Appearance::HighContrast => "White and yellow on black, bold text",
+            Appearance::Standard => t!("appearance-changed-standard"),
+            Appearance::HighContrast => t!("appearance-changed-high-contrast"),
         }
     }
 }
 
 /// Switch the window to `appearance`'s colours and font.
 pub fn apply(ctx: &egui::Context, appearance: Appearance) {
-    log::debug!("Using the {} appearance", appearance.label());
+    log::debug!("Using the {appearance:?} appearance");
     let mut fonts = FontDefinitions::default();
     for (name, data) in [
         (MEDIUM, &include_bytes!("../../assets/fonts/Ubuntu-Medium.ttf")[..]),
@@ -126,6 +129,7 @@ fn high_contrast() -> Visuals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Language;
 
     /// WCAG contrast ratio between two colours.
     fn contrast(a: Color32, b: Color32) -> f32 {
@@ -138,6 +142,25 @@ mod tests {
         };
         let (hi, lo) = if lum(a) > lum(b) { (lum(a), lum(b)) } else { (lum(b), lum(a)) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// A language the fonts can't show would be a window of empty boxes.
+    #[test]
+    fn the_fonts_have_every_character_of_every_language() {
+        for appearance in Appearance::ALL {
+            let ctx = egui::Context::default();
+            apply(&ctx, appearance);
+            // The fonts are loaded when a frame is drawn.
+            ctx.run_ui(Default::default(), |_| {}).drop_without_applying_deltas();
+            let font = egui::FontId::proportional(16.0);
+            let shown = |c: char| c.is_control() || ctx.fonts_mut(|f| f.has_glyphs(&font, &c.to_string()));
+            assert!(!shown('\u{4e2d}'), "Chinese isn't in the fonts, so this can tell");
+            for language in Language::ALL {
+                let words = language.words().chars().chain(language.name().chars());
+                let missing: String = words.filter(|c| !shown(*c)).collect();
+                assert!(missing.is_empty(), "{appearance:?} can't show these in {language:?}: {missing}");
+            }
+        }
     }
 
     /// Standard meets WCAG AA: 4.5:1 for text and 3:1 for the edges of controls.

@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::feed::Episode;
+use crate::i18n::t;
 
 /// How episodes' files are named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,23 +37,17 @@ impl Scheme {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    /// Its name and an example, for the Settings tab.
+    pub fn description(self) -> String {
         match self {
-            Scheme::DateTime => "Date and time",
-            Scheme::DateTitle => "Date and title",
-            Scheme::Title => "Title",
+            Scheme::DateTime => t!("naming-date-time"),
+            Scheme::DateTitle => t!("naming-date-title"),
+            Scheme::Title => t!("naming-title"),
         }
     }
 
-    pub fn example(self) -> &'static str {
-        match self {
-            Scheme::DateTime => "05-03-24-14-30.mp3",
-            Scheme::DateTitle => "2024-03-05 - Episode title.mp3",
-            Scheme::Title => "Episode title.mp3",
-        }
-    }
-
-    /// The episode's name before any number or extension.
+    /// The episode's name before any number or extension. Not translated, as
+    /// changing the language would then rename files.
     pub fn base(self, episode: &Episode) -> String {
         let title = safe_name(&episode.title, "Episode");
         match (self, episode.date) {

@@ -26,6 +26,8 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
 
+use crate::i18n::t;
+
 /// The endings of the files listed on the Playback tab. Not all can be played:
 /// pressing Play on one that can't, such as Opus, says so.
 const EXTENSIONS: [&str; 11] = ["mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "flac", "wav", "wma"];
@@ -41,7 +43,7 @@ pub struct PastEnd;
 
 impl std::fmt::Display for PastEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("that is after the end")
+        f.write_str(&t!("error-past-end"))
     }
 }
 
@@ -138,7 +140,7 @@ fn open_device() -> anyhow::Result<(MixerDeviceSink, Arc<AtomicBool>)> {
                 })
                 .open_sink_or_fallback()
         })
-        .context("no audio output device is available")?;
+        .with_context(|| t!("error-no-audio-device"))?;
     device.log_on_drop(false);
     Ok((device, lost))
 }
@@ -161,8 +163,7 @@ struct Episode {
 impl Episode {
     /// Opens the file at `path`, starting `from` into it.
     fn open(path: &Path, from: Duration) -> anyhow::Result<Self> {
-        const CANT_PLAY: &str = "the file is damaged, or of a kind this app can't play";
-        let file = File::open(path).context("the file could not be opened")?;
+        let file = File::open(path).with_context(|| t!("error-file-not-opened"))?;
         let mut hint = Hint::new();
         if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(extension);
@@ -172,7 +173,7 @@ impl Episode {
         let options = FormatOptions { enable_gapless: false, ..Default::default() };
         let mut format = symphonia::default::get_probe()
             .format(&hint, stream, &options, &Default::default())
-            .context(CANT_PLAY)?
+            .with_context(|| t!("error-cant-play"))?
             .format;
         let (track, base, total, decoder) = format
             .tracks()
@@ -184,7 +185,7 @@ impl Episode {
                 let total = params.time_base.zip(params.n_frames).map(|(base, n)| Duration::from(base.calc_time(n)));
                 Some((t.id, params.time_base, total.filter(|t| !t.is_zero()), decoder))
             })
-            .context(CANT_PLAY)?;
+            .with_context(|| t!("error-cant-play"))?;
         // The seek ends at the start of a block of sound, a little early.
         let mut early = Duration::ZERO;
         if !from.is_zero() {
@@ -193,7 +194,7 @@ impl Episode {
                 Ok(found) => found,
                 Err(Error::SeekError(SeekErrorKind::OutOfRange)) => bail!(PastEnd),
                 Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => bail!(PastEnd),
-                Err(e) => return Err(e).context("that place in the file could not be found"),
+                Err(e) => return Err(e).with_context(|| t!("error-place-not-found")),
             };
             if let Some(base) = base {
                 early = base.calc_time(found.required_ts.saturating_sub(found.actual_ts)).into();
@@ -213,7 +214,7 @@ impl Episode {
         loop {
             if !episode.decode() {
                 if from.is_zero() {
-                    bail!(CANT_PLAY);
+                    bail!(t!("error-cant-play"));
                 }
                 bail!(PastEnd);
             }

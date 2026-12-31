@@ -9,6 +9,19 @@ notes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
+### Added
+
+- The app can be in German, Spanish or French as well as English. It follows the
+  computer's language unless one is chosen on the Settings tab. The README says
+  how to add another.
+
+### Fixed
+
+- **Check for updates now**, on the Settings tab, no longer runs off the edge of
+  a narrow window.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

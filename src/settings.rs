@@ -1,6 +1,6 @@
 //! What the app remembers between runs, in `settings.json` in the user's
 //! application data folder: the OPML file and download folder last used, the
-//! appearance, how episodes' files are named, whether to play sounds, and
+//! language, the appearance, how episodes' files are named, whether to play sounds, and
 //! whether to check for updates.
 
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde_json::{Value, json};
 
+use crate::i18n::{Language, t};
 use crate::naming::Scheme;
 
 /// The window's colours and font weight.
@@ -32,6 +33,8 @@ impl Appearance {
 pub struct Settings {
     pub opml_path: Option<PathBuf>,
     pub download_dir: PathBuf,
+    /// `None` follows the computer's language.
+    pub language: Option<Language>,
     pub appearance: Appearance,
     /// How episodes' files are named.
     pub naming: Scheme,
@@ -46,6 +49,7 @@ impl Default for Settings {
         Self {
             opml_path: None,
             download_dir: default_download_dir(),
+            language: None,
             appearance: Appearance::Standard,
             naming: Scheme::DateTime,
             play_sounds: true,
@@ -93,15 +97,17 @@ impl Store {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(settings),
-            Err(e) => return Err(e).with_context(|| format!("{} could not be read", path.display())),
+            Err(e) => return Err(e).with_context(|| t!("error-path-not-read", path = path.display().to_string())),
         };
-        let value: Value = serde_json::from_str(&text).with_context(|| format!("{} is damaged", path.display()))?;
+        let value: Value =
+            serde_json::from_str(&text).with_context(|| t!("error-path-damaged", path = path.display().to_string()))?;
         if let Some(p) = value["opml_path"].as_str().filter(|p| !p.is_empty()) {
             settings.opml_path = Some(PathBuf::from(p));
         }
         if let Some(p) = value["download_dir"].as_str().filter(|p| !p.is_empty()) {
             settings.download_dir = PathBuf::from(p);
         }
+        settings.language = Language::ALL.into_iter().find(|l| value["language"].as_str() == Some(l.code()));
         if let Some(a) = Appearance::ALL.into_iter().find(|a| value["appearance"].as_str() == Some(a.key())) {
             settings.appearance = a;
         }
@@ -122,19 +128,22 @@ impl Store {
         let value = json!({
             "opml_path": settings.opml_path.as_deref().map(|p| p.display().to_string()),
             "download_dir": settings.download_dir.display().to_string(),
+            "language": settings.language.map(Language::code),
             "appearance": settings.appearance.key(),
             "naming": settings.naming.key(),
             "play_sounds": settings.play_sounds,
             "check_updates": settings.check_updates,
         });
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("{} could not be made", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| t!("error-path-not-made", path = dir.display().to_string()))?;
         }
         // Written beside it then renamed, so a crash can't leave half a file.
         let temporary = path.with_extension("json.new");
         std::fs::write(&temporary, serde_json::to_string_pretty(&value)?)
-            .with_context(|| format!("{} could not be written", temporary.display()))?;
-        std::fs::rename(&temporary, path).with_context(|| format!("{} could not be written", path.display()))
+            .with_context(|| t!("error-path-not-written", path = temporary.display().to_string()))?;
+        std::fs::rename(&temporary, path)
+            .with_context(|| t!("error-path-not-written", path = path.display().to_string()))
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -154,6 +163,7 @@ mod tests {
         let settings = Settings {
             opml_path: Some(dir.path().join("feeds.opml")),
             download_dir: dir.path().join("out"),
+            language: Some(Language::French),
             appearance: Appearance::HighContrast,
             naming: Scheme::DateTitle,
             play_sounds: false,
@@ -167,7 +177,11 @@ mod tests {
     fn unknown_values_keep_their_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"appearance": "purple", "naming": 7, "play_sounds": "loud", "extra": 1}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"language": "tlh", "appearance": "purple", "naming": 7, "play_sounds": "loud", "extra": 1}"#,
+        )
+        .unwrap();
         assert_eq!(Store::open(&path).load().unwrap(), Settings::default());
         std::fs::write(&path, "not json").unwrap();
         assert!(Store::open(&path).load().is_err());

@@ -1,6 +1,6 @@
 [package]
 name = "audioseek"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Podcast Downloader: an accessible tool that downloads every episode of the podcasts in an OPML file"
@@ -21,6 +21,8 @@ dirs = "6"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 # The emoji font has the icons on the tabs, whatever fonts the computer has.
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+# The words in each language (src/i18n.rs, assets/languages).
+fluent-bundle = "0.16"
 log = "0.4"
 # escape-html: the named characters such as &eacute; that some feeds use.
 quick-xml = { version = "0.42", features = ["escape-html"] }
@@ -30,8 +32,11 @@ rodio = { version = "0.22", default-features = false, features = ["playback", "w
 # The list of podcasts. bundled: SQLite is built in, so no system library is needed.
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
+# Which language the computer is in.
+sys-locale = "0.3"
 # Decodes episodes (src/player.rs).
 symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+unic-langid = "0.9"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 url = "2"
 

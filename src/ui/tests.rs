@@ -1090,3 +1090,93 @@ fn recorded_episodes_are_listed_by_title_newest_first() {
     let names: Vec<String> = playback_tab::downloaded(&library, &show).into_iter().map(|(_, name)| name).collect();
     assert_eq!(names, ["New (2024-03-06)", "Old (2024-03-05)", "Other"]);
 }
+
+/// Changes the choice in the dropdown called `label` by pressing `key`.
+fn press_in_dropdown(h: &mut Window, label: &str, key: Key) {
+    h.get_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some(label)).focus();
+    h.run_steps(2);
+    h.key_press(key);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_language_changes_at_once_and_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = || Store::open(&dir.path().join("settings.json"));
+    let (mut h, _) = window_with(store(), Library::in_memory().unwrap());
+    assert_eq!(h.root().accesskit_node().language(), Some("en"));
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    // The last in the list is French.
+    press_in_dropdown(&mut h, "Language of the app", Key::End);
+    assert_eq!(status(&h), "L’application est maintenant en français.");
+    assert_eq!(focused_label(&h), "Langue de l’application", "the focus stays on the dropdown");
+    h.get_by(|n| n.role() == Role::Tab && n.label().as_deref() == Some("Paramètres"));
+    assert_eq!(h.root().accesskit_node().language(), Some("fr"), "for screen readers");
+    drop(h);
+
+    // The next time the app starts it is in French throughout.
+    crate::i18n::set_language(None);
+    let (mut h, _) = window_with(store(), Library::in_memory().unwrap());
+    assert_eq!(status(&h), "Prêt.");
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    assert_eq!(status(&h), "Choisissez d’abord un fichier OPML de flux de podcasts.");
+
+    // Back to the computer's language, which is English in the tests.
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num3);
+    press_in_dropdown(&mut h, "Langue de l’application", Key::Home);
+    assert_eq!(status(&h), "The app is now in English.");
+    assert_eq!(store().load().unwrap().language, None);
+}
+
+#[test]
+fn every_tab_opens_in_every_language_in_the_smallest_window() {
+    let (mut h, _) = window();
+    h.set_size(egui::vec2(560.0, 420.0));
+    for language in crate::i18n::Language::ALL {
+        crate::i18n::set_language(Some(language));
+        for tab in Tab::ALL {
+            h.state_mut().as_mut().unwrap().switch_tab(tab);
+            h.run_steps(3);
+            let name = tab.name();
+            assert_eq!(focused_label(&h), name);
+            h.get_by(|n| n.role() == Role::Heading && n.label().as_deref() == Some(name.as_str()));
+        }
+    }
+}
+
+/// The pane only scrolls up and down, so a control wider than it, as with a
+/// long translation, would have its end out of reach.
+#[test]
+fn every_control_fits_across_the_window_in_every_language() {
+    let (mut h, _) = window();
+    let mut too_wide = Vec::new();
+    for width in [1000.0, 800.0, 560.0] {
+        h.set_size(egui::vec2(width, 1200.0));
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::set_language(Some(language));
+            for tab in Tab::ALL {
+                h.state_mut().as_mut().unwrap().switch_tab(tab);
+                h.run_steps(4);
+                let controls = [Role::Button, Role::CheckBox, Role::ComboBox, Role::Link, Role::Tab, Role::TextInput];
+                for control in h.query_all_by(|n| controls.contains(&n.role())) {
+                    let right = control.rect().max.x;
+                    if right > width {
+                        let name = control.accesskit_node().label().unwrap_or_default();
+                        too_wide.push(format!("{language:?}, {width} wide: {name} ends at {right}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(too_wide.is_empty(), "{}", too_wide.join("\n"));
+}
+
+/// Windows labels them itself, in the language of the computer.
+#[cfg(not(windows))]
+#[test]
+fn yes_and_no_are_in_the_apps_language() {
+    crate::i18n::set_language(Some(crate::i18n::Language::German));
+    let (buttons, yes) = yes_or_no();
+    assert!(matches!(buttons, rfd::MessageButtons::OkCancelCustom(yes, no) if yes == "Ja" && no == "Nein"));
+    assert_eq!(yes, rfd::MessageDialogResult::Custom("Ja".to_owned()));
+}

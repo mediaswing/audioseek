@@ -7,7 +7,8 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::download::{Summary, plural};
+use crate::download::Summary;
+use crate::i18n::{t, yes_no};
 
 pub const OUTPUT_FILE: &str = "output.log";
 
@@ -23,15 +24,16 @@ pub fn append(path: &Path, summary: &Summary, now: SystemTime) -> std::io::Resul
 
 /// One run's entry, ending in a newline.
 fn entry(summary: &Summary, now: SystemTime) -> String {
-    let state = if summary.stopped { "Stopped" } else { "Finished" };
-    let mut text = format!(
-        "{} {state}: {} downloaded, {} failed, {} already downloaded, {} could not be read\n",
-        timestamp(now),
-        summary.downloaded,
-        summary.failed,
-        summary.skipped,
-        plural(summary.failed_feeds, "feed"),
+    let mut text = t!(
+        "record-run",
+        time = timestamp(now),
+        stopped = yes_no(summary.stopped),
+        downloaded = summary.downloaded,
+        failed = summary.failed,
+        skipped = summary.skipped,
+        feeds = summary.failed_feeds,
     );
+    text.push('\n');
     for failure in &summary.failures {
         text.push_str(&format!("    {}\n", one_line(failure)));
     }

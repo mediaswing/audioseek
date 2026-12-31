@@ -8,7 +8,8 @@ use egui::Ui;
 
 use super::widgets::{RowButton, button_row, full_checkbox, heading, path_field, progress_bar, stable_scope};
 use super::{App, Tab, shortcuts};
-use crate::download::{self, Control, Estimate, Summary, plural};
+use crate::download::{self, Control, Estimate, Summary};
+use crate::i18n::t;
 use crate::library::Added;
 use crate::opml;
 use crate::settings::Settings;
@@ -47,7 +48,7 @@ enum Action {
 
 impl App {
     pub(super) fn choose_opml(&mut self) {
-        let chosen = self.ask().pick_file("Choose an OPML file of podcast feeds", "OPML files", &["opml", "xml"]);
+        let chosen = self.ask().pick_file(&t!("opml-dialog"), &t!("opml-kind"), &["opml", "xml"]);
         if let Some(path) = chosen {
             self.open_opml(path);
         }
@@ -57,7 +58,7 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.general.opml_input = path.display().to_string();
         if self.general.job.is_some() {
-            return self.set_error("Podcasts are being downloaded. Stop first, then choose another OPML file.");
+            return self.set_error(t!("opml-busy"));
         }
         let added = match opml::read(&path).and_then(|podcasts| self.library.add(&podcasts)) {
             Ok(added) => added,
@@ -77,15 +78,15 @@ impl App {
     pub(super) fn set_folder(&mut self, dir: PathBuf) {
         if self.general.job.is_some() {
             self.general.folder_input = self.settings.download_dir.display().to_string();
-            return self.set_error("Podcasts are being downloaded. Stop first, then choose another folder.");
+            return self.set_error(t!("folder-busy"));
         }
         if dir.as_os_str().is_empty() {
-            return self.set_error("Type the path of a folder first.");
+            return self.set_error(t!("folder-path-missing"));
         }
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         self.general.folder_input = dir.display().to_string();
         self.settings.download_dir = dir.clone();
-        let done = format!("Episodes will be downloaded into {}.", dir.display());
+        let done = t!("folder-set", folder = dir.display().to_string());
         match self.save_settings() {
             Ok(()) => self.set_success(done),
             Err(problem) => self.set_error(format!("{done} {problem}")),
@@ -93,14 +94,14 @@ impl App {
     }
 
     pub(super) fn choose_folder(&mut self) {
-        if let Some(dir) = self.ask().pick_folder("Choose the folder to download episodes into") {
+        if let Some(dir) = self.ask().pick_folder(&t!("folder-dialog")) {
             self.set_folder(dir);
         }
     }
 
     pub(super) fn download_all(&mut self) {
         if self.general.job.is_some() {
-            return self.set_error("Podcasts are already being downloaded.");
+            return self.set_error(t!("downloads-already-going"));
         }
         // An OPML file whose path was typed without pressing Enter is opened
         // first. The one already open isn't read again, so that a podcast
@@ -116,15 +117,15 @@ impl App {
             }
         }
         if self.podcasts.is_empty() {
-            return self.set_error("Choose an OPML file of podcast feeds first.");
+            return self.set_error(t!("downloads-no-opml"));
         }
         let ticked: Vec<_> = self.podcasts.iter().filter(|p| p.selected).cloned().collect();
         if ticked.is_empty() {
-            return self.set_error("No podcasts are ticked. Tick the ones to download first.");
+            return self.set_error(t!("downloads-none-ticked"));
         }
         let folder = PathBuf::from(self.general.folder_input.trim());
         if folder.as_os_str().is_empty() {
-            return self.set_error("Choose the folder to download episodes into first.");
+            return self.set_error(t!("folder-missing"));
         }
         let folder = std::path::absolute(&folder).unwrap_or(folder);
         self.general.folder_input = folder.display().to_string();
@@ -133,14 +134,11 @@ impl App {
             // The downloads' own messages would replace the error at once, so
             // it is said first. Pressed again, the folder is already in use.
             if let Err(problem) = self.save_settings() {
-                return self.set_error(format!(
-                    "{problem} Press Download All again to download into {} anyway.",
-                    folder.display()
-                ));
+                return self.set_error(t!("folder-unsaved", problem = problem, folder = folder.display().to_string()));
             }
         }
         if let Err(e) = std::fs::create_dir_all(&folder) {
-            return self.set_error(format!("The folder {} could not be made: {e}.", folder.display()));
+            return self.set_error(t!("folder-not-made", folder = folder.display().to_string(), error = e.to_string()));
         }
         let records = match self.library.records() {
             Ok(records) => records,
@@ -150,10 +148,7 @@ impl App {
         self.general.job = Some(control.clone());
         self.general.paused = false;
         self.general.progress = (0.0, String::new());
-        self.set_info(format!(
-            "Reading the feeds of {} to see what there is to download.",
-            plural(ticked.len(), "podcast")
-        ));
+        self.set_info(t!("downloads-reading-feeds", podcasts = ticked.len()));
         download::start(&self.rep, control, records, ticked, folder, self.settings.naming);
     }
 
@@ -165,25 +160,25 @@ impl App {
         if control.is_stopping() {
             return;
         }
-        let go = self.ask().confirm("Download podcasts?", &estimate.question());
+        let go = self.ask().confirm(&t!("estimate-title"), &estimate.question());
         control.answer(go);
         if go {
-            self.set_info(format!(
-                "Downloading {} into {}. Press Escape to stop.",
-                plural(estimate.episodes, "episode"),
-                self.settings.download_dir.display()
+            self.set_info(t!(
+                "downloads-started",
+                episodes = estimate.episodes,
+                folder = self.settings.download_dir.display().to_string(),
             ));
         }
     }
 
     pub(super) fn toggle_pause(&mut self) {
         let Some(control) = &self.general.job else {
-            return self.set_error("Nothing is being downloaded.");
+            return self.set_error(t!("downloads-none-going"));
         };
         let paused = !self.general.paused;
         control.set_paused(paused);
         self.general.paused = paused;
-        self.set_info(if paused { "Paused." } else { "Resumed." });
+        self.set_info(if paused { t!("downloads-paused") } else { t!("downloads-resumed") });
     }
 
     pub(super) fn stop(&mut self) {
@@ -191,9 +186,9 @@ impl App {
             Some(control) => {
                 control.request_stop();
                 self.general.paused = false;
-                self.set_info("Stopping.");
+                self.set_info(t!("downloads-stopping"));
             }
-            None => self.set_info("Nothing is being downloaded."),
+            None => self.set_info(t!("downloads-none-going")),
         }
     }
 
@@ -203,10 +198,10 @@ impl App {
         if self.general.job.is_none() {
             return;
         }
-        if self.ask().confirm("Stop downloading?", "Do you want to stop downloading podcasts?") {
+        if self.ask().confirm(&t!("confirm-stop-title"), &t!("confirm-stop")) {
             self.stop();
         } else {
-            self.set_info("Still downloading.");
+            self.set_info(t!("downloads-still-going"));
         }
     }
 
@@ -220,28 +215,23 @@ impl App {
             self.general.progress = (0.0, String::new());
             if summary.failed_feeds > 0 {
                 // The download record only has runs that started.
-                return self.set_error(format!(
-                    "Nothing was downloaded. {} could not be read. The debug log, named on the Settings tab, says \
-                     which.",
-                    plural(summary.failed_feeds, "feed")
-                ));
+                return self.set_error(t!("nothing-downloaded-feeds", feeds = summary.failed_feeds));
             }
-            return self.set_info("Nothing was downloaded.");
+            return self.set_info(t!("nothing-downloaded"));
         }
-        let mut text = summary.sentence();
+        let mut sentences = vec![summary.sentence()];
         let mut unrecorded = false;
         if let Some(path) = &self.output_log
             && let Err(e) = crate::output_log::append(path, summary, std::time::SystemTime::now())
         {
             log::warn!("Could not add to {}: {e}", path.display());
-            text.push_str(&format!(" The download record could not be written: {e}."));
+            sentences.push(t!("summary-record-unwritten", error = e.to_string()));
             unrecorded = true;
         }
         let failed = !summary.stopped && summary.failed + summary.failed_feeds > 0;
         if failed {
             // Without the record, the debug log is the only place that says.
-            let which = if unrecorded { "debug log" } else { "download record" };
-            text.push_str(&format!(" The {which}, named on the Settings tab, says which."));
+            sentences.push(if unrecorded { t!("summary-see-log") } else { t!("summary-see-record") });
         }
         if summary.stopped {
             self.general.progress = (0.0, String::new());
@@ -250,12 +240,13 @@ impl App {
         // there to read until it is dismissed. It plays the alert sound.
         let problem = failed || unrecorded;
         let title = match () {
-            _ if summary.stopped => "Downloads stopped",
-            _ if problem => "Downloads finished, with problems",
-            _ => "Downloads finished",
+            _ if summary.stopped => t!("finished-title-stopped"),
+            _ if problem => t!("finished-title-problems"),
+            _ => t!("finished-title"),
         };
+        let text = sentences.join(" ");
         self.announce(text.clone(), problem);
-        self.ask().tell(title, &text, problem);
+        self.ask().tell(&title, &text, problem);
     }
 
     /// A full-width progress bar. Screen readers get it as a progress indicator
@@ -263,30 +254,30 @@ impl App {
     fn progress_bar(&self, ui: &mut Ui) {
         let (fraction, detail) = &self.general.progress;
         let text = match &self.general.job {
-            Some(_) if self.general.paused => "Paused".to_owned(),
-            Some(_) if detail.is_empty() => "Starting".to_owned(),
+            Some(_) if self.general.paused => t!("progress-paused"),
+            Some(_) if detail.is_empty() => t!("progress-starting"),
             Some(_) => detail.clone(),
-            None if *fraction >= 1.0 => "Finished".to_owned(),
-            None => "Nothing is happening".to_owned(),
+            None if *fraction >= 1.0 => t!("progress-finished"),
+            None => t!("progress-idle"),
         };
-        progress_bar(ui, "progress", "Progress", Some(*fraction), &text);
+        progress_bar(ui, "progress", &t!("progress"), Some(*fraction), &text);
     }
 
     pub(super) fn show_general(&mut self, ui: &mut Ui) {
-        heading(ui, "General", 2);
+        heading(ui, &Tab::General.name(), 2);
 
         let opml = path_field(
             ui,
-            "OPML file of podcast feeds. Type its path and press Enter, or use the button to choose it.",
+            &t!("opml-label"),
             "opml_path",
             &mut self.general.opml_input,
-            "Choose an OPML file",
+            &t!("opml-choose"),
             Some(&shortcuts::OPEN),
         );
         if opml.entered {
             let typed = self.general.opml_input.trim().to_owned();
             if typed.is_empty() {
-                self.set_error("Type the path of an OPML file first.");
+                self.set_error(t!("opml-path-missing"));
             } else {
                 self.open_opml(PathBuf::from(typed));
             }
@@ -297,11 +288,10 @@ impl App {
 
         let folder = path_field(
             ui,
-            "Folder to download episodes into. Each podcast gets a folder of its own inside it. Type its path and \
-             press Enter, or use the button to choose it.",
+            &t!("folder-label"),
             "download_dir",
             &mut self.general.folder_input,
-            "Choose a folder",
+            &t!("folder-choose"),
             None,
         );
         if folder.entered {
@@ -312,23 +302,24 @@ impl App {
             self.choose_folder();
         }
 
-        let pause_label = if self.general.paused { "Resume" } else { "Pause" };
+        let pause_label = if self.general.paused { t!("resume") } else { t!("pause") };
+        let (download_label, stop_label) = (t!("download-all"), t!("stop"));
         let pressed = button_row(
             ui,
             &[
                 RowButton {
                     action: Action::Download,
                     salt: "download",
-                    text: "Download All",
+                    text: &download_label,
                     shortcut: Some(&shortcuts::DOWNLOAD),
                 },
                 RowButton {
                     action: Action::Pause,
                     salt: "pause",
-                    text: pause_label,
+                    text: &pause_label,
                     shortcut: Some(&shortcuts::PAUSE),
                 },
-                RowButton { action: Action::Stop, salt: "stop", text: "Stop", shortcut: Some(&shortcuts::STOP) },
+                RowButton { action: Action::Stop, salt: "stop", text: &stop_label, shortcut: Some(&shortcuts::STOP) },
             ],
         );
         match pressed {
@@ -345,9 +336,9 @@ impl App {
     /// A checkbox for each podcast, ticked to be downloaded. A change is saved
     /// straight away, and counts from the next Download All.
     fn podcast_checkboxes(&mut self, ui: &mut Ui) {
-        heading(ui, "Podcasts to Download", 3);
+        heading(ui, &t!("podcasts-to-download"), 3);
         if self.podcasts.is_empty() {
-            ui.label("None yet. Choose an OPML file to add the podcasts in it.");
+            ui.label(t!("podcasts-none"));
             return;
         }
         let mut changed = None;
@@ -370,7 +361,7 @@ impl App {
                 }
                 Err(e) => {
                     log::error!("Could not save whether podcast {id} is ticked: {e:#}");
-                    self.set_error(format!("That change could not be saved: {e:#}."));
+                    self.set_error(t!("podcast-tick-unsaved", error = format!("{e:#}")));
                 }
             }
         }
@@ -379,12 +370,10 @@ impl App {
 
 /// The status bar's words for an OPML file whose podcasts have been added.
 fn added_sentence(name: &str, added: Added) -> String {
-    let listed = plural(added.listed, "podcast");
-    let next = "Press Download All to download the ticked ones.";
     match added.new {
-        0 => format!("{name} lists {listed}, already in your podcasts."),
-        new if new == added.listed => format!("{name} lists {listed}, now added to your podcasts. {next}"),
-        new => format!("{name} lists {listed}, {new} of them new, now added to your podcasts. {next}"),
+        0 => t!("opml-nothing-new", name = name, listed = added.listed),
+        new if new == added.listed => t!("opml-all-new", name = name, listed = added.listed),
+        new => t!("opml-some-new", name = name, listed = added.listed, new = new),
     }
 }
 

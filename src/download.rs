@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use crate::feed;
+use crate::i18n::{t, yes_no};
 use crate::library::Saved;
 use crate::naming::Scheme;
 use crate::records::{Records, Sorted, Waiting};
@@ -49,22 +50,15 @@ pub struct Summary {
 impl Summary {
     /// The status bar's words for it.
     pub fn sentence(&self) -> String {
-        let start = if self.stopped { "Stopped" } else { "Finished" };
-        let mut text =
-            format!("{start}. Downloaded {}, {} already downloaded", plural(self.downloaded, "episode"), self.skipped);
-        if self.failed > 0 {
-            text.push_str(&format!(", {} could not be downloaded", self.failed));
-        }
-        if self.failed_feeds > 0 {
-            text.push_str(&format!(", and {} could not be read", plural(self.failed_feeds, "feed")));
-        }
-        text.push('.');
-        text
+        t!(
+            "summary",
+            stopped = yes_no(self.stopped),
+            downloaded = self.downloaded,
+            skipped = self.skipped,
+            failed = self.failed,
+            feeds = self.failed_feeds,
+        )
     }
-}
-
-pub fn plural(count: usize, word: &str) -> String {
-    if count == 1 { format!("1 {word}") } else { format!("{count} {word}s") }
 }
 
 /// Lets the window pause or stop the downloads while they run.
@@ -154,7 +148,7 @@ pub fn start(
         }));
         let summary = result.unwrap_or_else(|_| {
             let mut summary = Summary { stopped: true, ..Summary::default() };
-            failed(&rep, &mut summary, "Something went wrong while downloading.".to_owned());
+            failed(&rep, &mut summary, t!("failed-outright"));
             remove_all_part_files(&podcasts, &folder);
             summary
         });
@@ -187,8 +181,8 @@ fn run(
             summary.stopped = true;
             break;
         }
-        rep.send(Msg::Status(format!("Reading the feed for {}.", podcast.title)));
-        rep.send(Msg::Progress(0.0, format!("Reading feed {} of {}", index + 1, podcasts.len())));
+        rep.send(Msg::Status(t!("reading-feed", podcast = podcast.title.as_str())));
+        rep.send(Msg::Progress(0.0, t!("progress-reading-feed", number = index + 1, total = podcasts.len())));
         let feed = match read_feed(&podcast.feed_url, control) {
             None => {
                 summary.stopped = true;
@@ -198,7 +192,7 @@ fn run(
             Some(Err(e)) => {
                 log::warn!("Could not read the feed {}: {e:#}", podcast.feed_url);
                 summary.failed_feeds += 1;
-                failed(rep, &mut summary, format!("{}: the feed could not be read. {}", podcast.title, sentence(&e)));
+                failed(rep, &mut summary, t!("failed-feed", podcast = podcast.title.as_str(), reason = sentence(&e)));
                 continue;
             }
         };
@@ -208,7 +202,11 @@ fn run(
             Err(e) => {
                 log::warn!("Could not tell what is downloaded in {}: {e:#}", dir.display());
                 summary.failed += feed.episodes.len();
-                failed(rep, &mut summary, format!("{}: nothing was downloaded. {}", podcast.title, sentence(&e)));
+                failed(
+                    rep,
+                    &mut summary,
+                    t!("failed-podcast", podcast = podcast.title.as_str(), reason = sentence(&e)),
+                );
                 continue;
             }
         };
@@ -220,8 +218,8 @@ fn run(
     }
     if !summary.stopped && !jobs.is_empty() {
         let episodes: Vec<&feed::Episode> = jobs.iter().flat_map(|j| &j.episodes).map(|p| &p.episode).collect();
-        rep.send(Msg::Status("Measuring the speed of your connection.".to_owned()));
-        rep.send(Msg::Progress(0.0, "Measuring the speed of your connection".to_owned()));
+        rep.send(Msg::Status(t!("measuring-speed")));
+        rep.send(Msg::Progress(0.0, t!("progress-measuring-speed")));
         let speed = measure_speed(&episodes[0].url, control);
         // Stopped while measuring: there is nothing left to ask about.
         if control.is_stopping() {
@@ -272,11 +270,19 @@ fn download_all(rep: &Reporter, control: &Control, records: &Records, jobs: &[Jo
     let count = jobs.len() as f32;
     for (index, job) in jobs.iter().enumerate() {
         let Job { podcast, dir, episodes } = job;
-        let place = format!("Podcast {} of {}", index + 1, jobs.len());
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!("Could not make {}: {e}", dir.display());
             summary.failed += episodes.len();
-            failed(rep, summary, format!("{}: the folder {} could not be made: {e}.", podcast.title, dir.display()));
+            failed(
+                rep,
+                summary,
+                t!(
+                    "failed-folder",
+                    podcast = podcast.title.as_str(),
+                    folder = dir.display().to_string(),
+                    error = e.to_string(),
+                ),
+            );
             continue;
         }
         for (number, Waiting { episode, record }) in episodes.iter().enumerate() {
@@ -286,14 +292,26 @@ fn download_all(rep: &Reporter, control: &Control, records: &Records, jobs: &[Jo
             }
             let file_name = &record.file_name;
             let path = dir.join(file_name);
-            let label = format!("{place}, episode {} of {}", number + 1, episodes.len());
-            rep.send(Msg::Status(format!("Downloading {file_name} from {}.", podcast.title)));
+            rep.send(Msg::Status(t!("downloading-file", file = file_name.as_str(), podcast = podcast.title.as_str())));
             let done_before = (index as f32 + number as f32 / episodes.len() as f32) / count;
             let share = 1.0 / count / episodes.len() as f32;
             let progress = |fraction: Option<f32>| {
                 let text = match fraction {
-                    Some(f) => format!("{label}: {:.0}%", f * 100.0),
-                    None => label.clone(),
+                    Some(f) => t!(
+                        "progress-episode-percent",
+                        podcast = index + 1,
+                        podcasts = jobs.len(),
+                        episode = number + 1,
+                        episodes = episodes.len(),
+                        percent = format!("{:.0}", f * 100.0),
+                    ),
+                    None => t!(
+                        "progress-episode",
+                        podcast = index + 1,
+                        podcasts = jobs.len(),
+                        episode = number + 1,
+                        episodes = episodes.len(),
+                    ),
                 };
                 rep.send(Msg::Progress(done_before + share * fraction.unwrap_or(0.0), text));
             };
@@ -312,11 +330,12 @@ fn download_all(rep: &Reporter, control: &Control, records: &Records, jobs: &[Jo
                 Err(e) => {
                     log::warn!("Could not download {}: {e:#}", episode.url);
                     summary.failed += 1;
-                    let text = format!(
-                        "{}: {file_name} ({}) could not be downloaded. {}",
-                        podcast.title,
-                        episode.title,
-                        sentence(&e)
+                    let text = t!(
+                        "failed-episode",
+                        podcast = podcast.title.as_str(),
+                        file = file_name.as_str(),
+                        title = episode.title.as_str(),
+                        reason = sentence(&e),
                     );
                     failed(rep, summary, text);
                 }
@@ -420,32 +439,22 @@ impl Estimate {
 
     /// The dialog box's words for it.
     pub fn question(&self) -> String {
-        let mut text = format!(
-            "There {} to download",
-            if self.episodes == 1 { "is 1 episode".to_owned() } else { format!("are {} episodes", self.episodes) }
-        );
-        if self.skipped > 0 {
-            text.push_str(&format!(", besides {} already downloaded", self.skipped));
-        }
-        let about = if self.sized == self.episodes { "" } else { "roughly " };
-        text.push_str(&format!(", {about}{} in all. ", size(self.bytes)));
+        let mut sentences = vec![t!(
+            "estimate-episodes",
+            episodes = self.episodes,
+            skipped = self.skipped,
+            exact = yes_no(self.sized == self.episodes),
+            size = size(self.bytes),
+        )];
         if self.failed_feeds > 0 {
-            let whose = if self.failed_feeds == 1 { "its" } else { "their" };
-            text.push_str(&format!(
-                "{} could not be read, so {whose} episodes aren't counted. ",
-                plural(self.failed_feeds, "feed")
-            ));
+            sentences.push(t!("estimate-feeds", feeds = self.failed_feeds));
         }
-        match self.seconds {
-            Some(seconds) => text.push_str(&format!(
-                "At the speed your connection has now, this is likely to take {}. ",
-                duration(seconds)
-            )),
-            None => text
-                .push_str("The speed of your connection couldn't be measured, so how long it will take isn't known. "),
-        }
-        text.push_str("Do you want to start downloading?");
-        text
+        sentences.push(match self.seconds {
+            Some(seconds) => t!("estimate-time", time = duration(seconds)),
+            None => t!("estimate-time-unknown"),
+        });
+        sentences.push(t!("estimate-question"));
+        sentences.join(" ")
     }
 }
 
@@ -453,11 +462,11 @@ impl Estimate {
 pub fn size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
+        t!("size-gigabytes", size = format!("{:.1}", b / 1e9).replace('.', &t!("decimal-separator")))
     } else if b >= 1e6 {
-        format!("{:.0} MB", b / 1e6)
+        t!("size-megabytes", size = format!("{:.0}", b / 1e6))
     } else {
-        "less than 1 MB".to_owned()
+        t!("size-small")
     }
 }
 
@@ -465,21 +474,14 @@ pub fn size(bytes: u64) -> String {
 pub fn duration(seconds: f64) -> String {
     let minutes = (seconds / 60.0).round() as u64;
     match minutes {
-        0 => "less than a minute".to_owned(),
-        1..60 => format!("about {}", plural(minutes as usize, "minute")),
+        0 => t!("time-under-a-minute"),
+        1..60 => t!("time-minutes", minutes = minutes),
         60..2880 => {
             // To the nearest quarter of an hour, as nobody needs it closer.
             let quarters = (seconds / 900.0).round() as u64;
-            let (hours, quarter) = (quarters / 4, quarters % 4);
-            let hours = plural(hours as usize, "hour");
-            match quarter {
-                0 => format!("about {hours}"),
-                1 => format!("about {hours} and a quarter"),
-                2 => format!("about {hours} and a half"),
-                _ => format!("about {hours} and three quarters"),
-            }
+            t!("time-hours", hours = quarters / 4, quarters = quarters % 4)
         }
-        _ => format!("about {}", plural((seconds / 86400.0).round() as usize, "day")),
+        _ => t!("time-days", days = (seconds / 86400.0).round() as u64),
     }
 }
 
@@ -491,8 +493,8 @@ fn failed(rep: &Reporter, summary: &mut Summary, text: String) {
 
 /// Downloads `url` to `path`. Returns `false` if stopped first, leaving nothing behind.
 fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<f32>)) -> anyhow::Result<bool> {
-    let parsed = url::Url::parse(url).context("the episode's address isn't a web address")?;
-    anyhow::ensure!(matches!(parsed.scheme(), "http" | "https"), "the episode's address isn't a web address");
+    let parsed = url::Url::parse(url).with_context(|| t!("error-episode-address"))?;
+    anyhow::ensure!(matches!(parsed.scheme(), "http" | "https"), t!("error-episode-address"));
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -501,11 +503,12 @@ fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<
     let total = match wait(&pieces, control, STALL) {
         Wait::Got(Piece::Started(total)) => total,
         Wait::Got(Piece::Failed(e)) => return Err(e),
-        Wait::Got(_) | Wait::Gone => anyhow::bail!("the server didn't send the episode"),
-        Wait::Silent => anyhow::bail!("the server didn't answer"),
+        Wait::Got(_) | Wait::Gone => anyhow::bail!(t!("error-episode-not-sent")),
+        Wait::Silent => anyhow::bail!(t!("error-server-silent")),
         Wait::Stopped => return Ok(false),
     };
-    let mut file = std::fs::File::create(&part).with_context(|| format!("{} could not be made", part.display()))?;
+    let mut file =
+        std::fs::File::create(&part).with_context(|| t!("error-path-not-made", path = part.display().to_string()))?;
     let result = (|| {
         let mut got: u64 = 0;
         let mut last_report = Instant::now();
@@ -515,28 +518,29 @@ fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<
                 Wait::Got(Piece::Data(data)) => data,
                 Wait::Got(Piece::Done) => break,
                 Wait::Got(Piece::Failed(e)) => return Err(e),
-                Wait::Got(Piece::Started(_)) | Wait::Gone => anyhow::bail!("the download was cut off"),
-                Wait::Silent => anyhow::bail!("the server stopped sending the episode"),
+                Wait::Got(Piece::Started(_)) | Wait::Gone => anyhow::bail!(t!("error-cut-off")),
+                Wait::Silent => anyhow::bail!(t!("error-server-stopped")),
                 Wait::Stopped => return Ok(false),
             };
-            file.write_all(&data).context("the file could not be written; is the disk full?")?;
+            file.write_all(&data).with_context(|| t!("error-disk"))?;
             got += data.len() as u64;
             if last_report.elapsed() > Duration::from_millis(250) {
                 last_report = Instant::now();
                 progress(total.map(|t| (got as f32 / t as f32).min(1.0)));
             }
         }
-        anyhow::ensure!(got > 0, "the server sent an empty file");
+        anyhow::ensure!(got > 0, t!("error-empty-file"));
         if let Some(total) = total {
-            anyhow::ensure!(got >= total, "the download was cut off");
+            anyhow::ensure!(got >= total, t!("error-cut-off"));
         }
-        file.sync_all().context("the file could not be written")?;
+        file.sync_all().with_context(|| t!("error-file-not-written"))?;
         Ok(true)
     })();
     drop(file);
     match result {
         Ok(true) => {
-            std::fs::rename(&part, path).with_context(|| format!("{} could not be saved", path.display()))?;
+            std::fs::rename(&part, path)
+                .with_context(|| t!("error-path-not-saved", path = path.display().to_string()))?;
             Ok(true)
         }
         other => {
@@ -573,7 +577,7 @@ fn fetch_in_background(url: &str) -> Receiver<Piece> {
         let reply = match feed::agent().get(&url).call() {
             Ok(reply) => reply,
             Err(e) => {
-                let _ = tx.send(Piece::Failed(anyhow::Error::new(e).context("the server didn't send the episode")));
+                let _ = tx.send(Piece::Failed(anyhow::Error::new(e).context(t!("error-episode-not-sent"))));
                 return;
             }
         };
@@ -590,7 +594,7 @@ fn fetch_in_background(url: &str) -> Receiver<Piece> {
                     buffer.truncate(read);
                     Piece::Data(buffer)
                 }
-                Err(e) => Piece::Failed(anyhow::Error::new(e).context("the download was cut off")),
+                Err(e) => Piece::Failed(anyhow::Error::new(e).context(t!("error-cut-off"))),
             };
             let last = !matches!(piece, Piece::Data(_));
             if tx.send(piece).is_err() || last {
@@ -612,8 +616,8 @@ fn read_feed(url: &str, control: &Control) -> Option<anyhow::Result<feed::Feed>>
     match wait(&rx, control, FEED_LIMIT) {
         Wait::Got(result) => Some(result),
         Wait::Stopped => None,
-        Wait::Silent => Some(Err(anyhow::anyhow!("the feed took more than 10 minutes to download"))),
-        Wait::Gone => Some(Err(anyhow::anyhow!("something went wrong reading the feed"))),
+        Wait::Silent => Some(Err(anyhow::anyhow!(t!("error-feed-slow")))),
+        Wait::Gone => Some(Err(anyhow::anyhow!(t!("error-feed-crashed")))),
     }
 }
 

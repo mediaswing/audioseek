@@ -3,6 +3,7 @@
 
 mod download;
 mod feed;
+mod i18n;
 mod library;
 mod logging;
 mod naming;
@@ -18,6 +19,8 @@ mod update;
 mod worker;
 
 use std::process::ExitCode;
+
+use i18n::t;
 
 /// The app's name, as the window, the installers and the README give it.
 pub const APP_TITLE: &str = "Podcast Downloader";
@@ -97,12 +100,15 @@ fn package(dir: Option<&String>) -> ExitCode {
 }
 
 fn run_gui() -> ExitCode {
+    // First, so that any problem below is described in the right language.
+    let store = settings::Store::open(&settings::Store::default_path());
+    i18n::set_language(store.load().ok().and_then(|s| s.language));
     // If the log can't be started, the app still runs and the status bar says so.
     let mut problems = Vec::new();
     if let Err(e) = logging::init(&settings::data_dir()) {
-        problems.push(format!("The debug log could not be started: {e:#}."));
+        problems.push(t!("log-unstarted", error = format!("{e:#}")));
     }
-    log::info!("Starting {APP_TITLE} {}", env!("CARGO_PKG_VERSION"));
+    log::info!("Starting {APP_TITLE} {} in {:?}", env!("CARGO_PKG_VERSION"), i18n::current());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -117,7 +123,6 @@ fn run_gui() -> ExitCode {
         APP_TITLE,
         options,
         Box::new(move |cc| {
-            let store = settings::Store::open(&settings::Store::default_path());
             let library = open_library(&mut problems);
             let dialogs = Box::new(ui::NativeDialogs);
             let audio = Box::new(player::Speakers::default());
@@ -148,9 +153,7 @@ fn open_library(problems: &mut Vec<String>) -> library::Library {
     let path = settings::data_dir().join(library::DATABASE_FILE);
     library::Library::open(&path).unwrap_or_else(|e| {
         log::error!("Could not open the list of podcasts: {e:#}");
-        problems.push(format!(
-            "Your list of podcasts could not be opened, so changes to it won't be kept after the app closes: {e:#}."
-        ));
+        problems.push(t!("library-unopened", error = format!("{e:#}")));
         library::Library::in_memory().expect("SQLite can always make a database in memory")
     })
 }

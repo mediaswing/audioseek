@@ -7,6 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use quick_xml::events::{BytesStart, Event};
 
+use crate::i18n::t;
+
 /// The largest feed read. Feeds with thousands of episodes and their show
 /// notes can run to tens of megabytes.
 const MAX_FEED_BYTES: u64 = 100 * 1024 * 1024;
@@ -78,17 +80,17 @@ pub fn agent() -> &'static ureq::Agent {
 
 /// Downloads and reads a feed. Blocks, so it runs on a background thread.
 pub fn fetch(url: &str) -> anyhow::Result<Feed> {
-    let parsed = url::Url::parse(url).context("the feed's address isn't a web address")?;
+    let parsed = url::Url::parse(url).with_context(|| t!("error-feed-address"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("the feed's address isn't a web address");
+        bail!(t!("error-feed-address"));
     }
-    let mut reply = agent().get(url).call().context("the feed could not be downloaded")?;
+    let mut reply = agent().get(url).call().with_context(|| t!("error-feed-download"))?;
     let bytes = reply
         .body_mut()
         .with_config()
         .limit(MAX_FEED_BYTES)
         .read_to_vec()
-        .context("the feed could not be downloaded")?;
+        .with_context(|| t!("error-feed-download"))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut feed = parse(text.trim_start_matches('\u{feff}'))?;
     // A few feeds give episode addresses relative to the feed's own.
@@ -156,7 +158,7 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
     let mut seen_urls = std::collections::HashSet::new();
 
     loop {
-        let event = reader.read_event().context("the feed isn't valid XML")?;
+        let event = reader.read_event().with_context(|| t!("error-feed-invalid"))?;
         match event {
             Event::Start(e) => {
                 depth += 1;
@@ -236,7 +238,7 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
         }
     }
     if !seen_feed {
-        bail!("the address doesn't lead to a podcast feed");
+        bail!(t!("error-feed-not-podcast"));
     }
     Ok(feed)
 }

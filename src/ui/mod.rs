@@ -28,6 +28,7 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::accesskit::{Live, Role};
 use egui::{RichText, Ui};
 
+use crate::i18n::{self, t};
 use crate::library::{Library, Saved};
 use crate::player::Audio;
 use crate::settings::{Settings, Store};
@@ -45,13 +46,22 @@ pub(crate) enum Tab {
 impl Tab {
     const ALL: [Tab; 4] = [Tab::General, Tab::Podcasts, Tab::Settings, Tab::Playback];
 
-    /// Names the tab, and its button for the focus.
-    fn name(self) -> &'static str {
+    /// Names its button for the focus, the same in every language.
+    fn key(self) -> &'static str {
         match self {
-            Tab::General => "General",
-            Tab::Podcasts => "Podcasts",
-            Tab::Settings => "Settings",
-            Tab::Playback => "Playback",
+            Tab::General => "general",
+            Tab::Podcasts => "podcasts",
+            Tab::Settings => "settings",
+            Tab::Playback => "playback",
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Tab::General => t!("tab-general"),
+            Tab::Podcasts => t!("tab-podcasts"),
+            Tab::Settings => t!("tab-settings"),
+            Tab::Playback => t!("tab-playback"),
         }
     }
 
@@ -78,6 +88,20 @@ pub trait Dialogs {
     fn play(&self, sound: Sound);
 }
 
+/// Yes and No in the app's language, and what the dialog answers for Yes.
+///
+/// On Windows they are in the system's language instead: there, custom labels
+/// need rfd's `common-controls-v6` feature and a manifest to go with it, and
+/// without those would turn into OK and Cancel.
+fn yes_or_no() -> (rfd::MessageButtons, rfd::MessageDialogResult) {
+    if cfg!(windows) {
+        (rfd::MessageButtons::YesNo, rfd::MessageDialogResult::Yes)
+    } else {
+        let yes = t!("dialog-yes");
+        (rfd::MessageButtons::OkCancelCustom(yes.clone(), t!("dialog-no")), rfd::MessageDialogResult::Custom(yes))
+    }
+}
+
 /// The operating system's own dialogs, which screen readers already know.
 pub struct NativeDialogs;
 
@@ -91,12 +115,8 @@ impl Dialogs for NativeDialogs {
     }
 
     fn confirm(&self, title: &str, question: &str) -> bool {
-        rfd::MessageDialog::new()
-            .set_title(title)
-            .set_description(question)
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes
+        let (buttons, yes) = yes_or_no();
+        rfd::MessageDialog::new().set_title(title).set_description(question).set_buttons(buttons).show() == yes
     }
 
     fn tell(&self, title: &str, text: &str, problem: bool) {
@@ -104,7 +124,7 @@ impl Dialogs for NativeDialogs {
             .set_title(title)
             .set_description(text)
             .set_level(if problem { rfd::MessageLevel::Warning } else { rfd::MessageLevel::Info })
-            .set_buttons(rfd::MessageButtons::Ok)
+            .set_buttons(rfd::MessageButtons::OkCustom(t!("dialog-ok")))
             .show();
     }
 
@@ -161,9 +181,10 @@ impl App {
         let mut problems = vec![problem];
         let settings = store.load().unwrap_or_else(|e| {
             log::warn!("Could not read the settings: {e:#}");
-            problems.push(format!("Your settings could not be read, so the defaults are in use: {e:#}."));
+            problems.push(t!("settings-unreadable", error = format!("{e:#}")));
             Settings::default()
         });
+        i18n::set_language(settings.language);
         appearance::apply(ctx, settings.appearance);
         ctx.all_styles_mut(|style| {
             style.spacing.interact_size.y = widgets::CONTROL_HEIGHT;
@@ -188,8 +209,8 @@ impl App {
             dialogs,
             audio,
             tab: Tab::General,
-            status: Status { text: "Ready.".to_owned(), error: false },
-            focus_wanted: Some(Tab::General.name()),
+            status: Status { text: t!("ready"), error: false },
+            focus_wanted: Some(Tab::General.key()),
             escape_pressed: false,
             shortcuts_open: false,
             focus_before_shortcuts: None,
@@ -253,7 +274,7 @@ impl App {
     fn save_settings(&mut self) -> Result<(), String> {
         self.store.save(&self.settings).map_err(|e| {
             log::error!("Could not save the settings: {e:#}");
-            format!("Your settings could not be saved, so this won't be remembered next time: {e:#}.")
+            t!("settings-unsaved", error = format!("{e:#}"))
         })
     }
 
@@ -301,21 +322,21 @@ impl App {
         }
         self.shortcuts_open = false;
         self.focus_before_shortcuts = None;
-        self.focus_wanted = Some(tab.name());
+        self.focus_wanted = Some(tab.key());
     }
 
     fn tab_bar(&mut self, ui: &mut Ui) {
         // So screen readers can say "tab 1 of 4".
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::TabList);
-            node.set_label("Tabs");
+            node.set_label(t!("tabs"));
         });
         ui.add_space(8.0);
         for tab in Tab::ALL {
             let selected = self.tab == tab;
             let button = egui::Button::selectable(selected, RichText::new(tab.label()).size(15.0))
                 .min_size(egui::vec2(ui.available_width(), 34.0));
-            let resp = widgets::stable_scope(ui, tab.name(), |ui| ui.add(button));
+            let resp = widgets::stable_scope(ui, tab.key(), |ui| ui.add(button));
             let shortcut = ui.ctx().format_shortcut(&shortcuts::tab(tab));
             ui.ctx().accesskit_node_builder(resp.id, |node| {
                 node.set_role(Role::Tab);
@@ -323,7 +344,7 @@ impl App {
                 node.set_selected(selected);
                 node.set_keyboard_shortcut(shortcut.clone());
             });
-            if self.wants_focus(tab.name()) {
+            if self.wants_focus(tab.key()) {
                 resp.request_focus();
             }
             if resp.on_hover_text(shortcut).clicked() {
@@ -359,6 +380,8 @@ impl App {
     /// Everything inside the window, once a frame.
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // So that screen readers pronounce the window's words properly.
+        ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_language(i18n::current().code()));
         self.handle_messages();
         self.watch_playback(&ctx);
         if std::mem::take(&mut self.updates.open_downloads) {

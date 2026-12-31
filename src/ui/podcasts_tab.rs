@@ -7,6 +7,7 @@ use egui::{Align, Layout, Ui, UiBuilder};
 
 use super::widgets::{CONTROL_HEIGHT, heading};
 use super::{App, Tab};
+use crate::i18n::t;
 use crate::library::Saved;
 use crate::opml;
 
@@ -44,7 +45,7 @@ impl App {
             Ok(podcasts) => self.podcasts = podcasts,
             Err(e) => {
                 log::error!("Could not read the list of podcasts: {e:#}");
-                self.set_error(format!("Your list of podcasts could not be read: {e:#}."));
+                self.set_error(t!("library-unreadable", error = format!("{e:#}")));
             }
         }
     }
@@ -53,16 +54,14 @@ impl App {
     fn remove_podcast(&mut self, id: i64) {
         let Some(index) = self.podcasts.iter().position(|p| p.id == id) else { return };
         let podcast = self.podcasts[index].clone();
-        let question = format!(
-            "Remove {} from your podcasts? Episodes already downloaded stay in its folder, {}.",
-            podcast.title, podcast.folder
-        );
-        if !self.ask().confirm("Remove podcast?", &question) {
-            return self.set_info(format!("{} is still in your podcasts.", podcast.title));
+        let question =
+            t!("podcast-remove-question", podcast = podcast.title.as_str(), folder = podcast.folder.as_str());
+        if !self.ask().confirm(&t!("podcast-remove-title"), &question) {
+            return self.set_info(t!("podcast-kept", podcast = podcast.title));
         }
         if let Err(e) = self.library.remove(id) {
             log::error!("Could not remove podcast {id}: {e:#}");
-            return self.set_error(format!("{} could not be removed: {e:#}.", podcast.title));
+            return self.set_error(t!("podcast-not-removed", podcast = podcast.title, error = format!("{e:#}")));
         }
         log::info!("Removed {} ({})", podcast.title, podcast.feed_url);
         self.reload_podcasts();
@@ -70,9 +69,9 @@ impl App {
         let next = self.podcasts.get(index).or_else(|| index.checked_sub(1).and_then(|i| self.podcasts.get(i)));
         match next {
             Some(next) => self.podcasts_tab.focus_remove = Some(next.id),
-            None => self.focus_wanted = Some(Tab::Podcasts.name()),
+            None => self.focus_wanted = Some(Tab::Podcasts.key()),
         }
-        self.set_success(format!("Removed {}. Episodes already downloaded are still in its folder.", podcast.title));
+        self.set_success(t!("podcast-removed", podcast = podcast.title));
     }
 
     /// What a podcast is called on screen: its title, and its feed's address
@@ -87,15 +86,12 @@ impl App {
     }
 
     pub(super) fn show_podcasts(&mut self, ui: &mut Ui) {
-        heading(ui, "Podcasts", 2);
+        heading(ui, &Tab::Podcasts.name(), 2);
         if self.podcasts.is_empty() {
-            ui.label("None yet. Choose an OPML file on the General tab to add the podcasts in it.");
+            ui.label(t!("podcasts-none-general"));
             return;
         }
-        ui.label(format!(
-            "{} in the order they were added. Removing one leaves the episodes already downloaded where they are.",
-            crate::download::plural(self.podcasts.len(), "podcast")
-        ));
+        ui.label(t!("podcasts-count", podcasts = self.podcasts.len()));
         let mut remove = None;
         let rows = self.podcasts.len();
         let names: Vec<String> = self.podcasts.iter().map(|p| self.podcast_name(p)).collect();
@@ -103,16 +99,16 @@ impl App {
             let table = ui.unique_id();
             ui.ctx().accesskit_node_builder(table, |node| {
                 node.set_role(Role::Table);
-                node.set_label("Your podcasts");
+                node.set_label(t!("podcasts-table"));
                 node.set_row_count(rows + 1);
                 node.set_column_count(2);
             });
             row(ui, "header", 0, |ui, name_width| {
                 cell(ui, name_width, Role::ColumnHeader, 0, |ui| {
-                    ui.strong("Podcast");
+                    ui.strong(t!("podcasts-column-podcast"));
                 });
                 cell(ui, REMOVE_WIDTH, Role::ColumnHeader, 1, |ui| {
-                    ui.strong("Remove");
+                    ui.strong(t!("podcasts-column-remove"));
                 });
             });
             ui.separator();
@@ -122,8 +118,8 @@ impl App {
                         ui.add(egui::Label::new(name).wrap());
                     });
                     cell(ui, REMOVE_WIDTH, Role::Cell, 1, |ui| {
-                        let link = ui.link("Remove");
-                        let name = format!("Remove {name}");
+                        let link = ui.link(t!("podcast-remove"));
+                        let name = t!("podcast-remove-name", podcast = name.as_str());
                         ui.ctx().accesskit_node_builder(link.id, |node| node.set_label(name.clone()));
                         if self.podcasts_tab.focus_remove == Some(podcast.id) {
                             self.podcasts_tab.focus_remove = None;

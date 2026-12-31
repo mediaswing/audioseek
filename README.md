@@ -73,6 +73,13 @@ app.
 It plays MP3, M4A (AAC), Ogg Vorbis, FLAC and WAV files. It can't play Opus or
 WMA; open those in another app.
 
+## Languages
+
+The app is in English, German, Spanish and French. It starts in your computer's language if it
+is one of those, and in English if not. **Language of the app**, on the
+Settings tab, changes it straight away. Files are named the same way in every
+language, so changing it never renames an episode.
+
 ## Keyboard shortcuts
 
 "Ctrl" is Cmd (⌘) on macOS. Press F1 in the app to see this list.
@@ -110,6 +117,30 @@ When it starts, the app asks GitHub for the latest release's version number,
 and says if there is a newer one, with a link to download it. Nothing else is
 sent, and it never downloads or installs anything itself. The check can be
 turned off, or run by hand, in the Updates section of the Settings tab.
+
+## Translating
+
+Each language is one text file in `assets/languages`, in the
+[Fluent](https://projectfluent.org/fluent/guide/) format, which any text editor
+can change. To add a language:
+
+1. Copy `en.ftl` to a file named for the language's code, such as `pl.ftl`,
+   and translate what comes after each `=`. Keep the names before the `=`, and
+   everything in `{ $braces }`. Notes in the file explain what those stand for.
+2. Where a message has `[one]` and `*[other]`, give the forms your language
+   has. Polish, for example, has `[one]`, `[few]` and `*[many]`.
+3. In `src/i18n.rs`, add the language to `Language`, everywhere French is.
+4. Run `cargo test`. It names any message that is missing or has a mistake in
+   it, and any character the app's fonts can't show.
+
+The fonts cover languages written in the Latin, Greek and Cyrillic alphabets.
+Chinese, Japanese and Korean would need a font added in
+`src/ui/appearance.rs`. Arabic and Hebrew can't be added yet, because egui,
+which draws the window, doesn't lay out text from right to left.
+
+The debug log's own notes, the command line and the details that the operating
+system or network libraries add to an error are not translated. On Windows, the
+buttons of dialog boxes are in the language of the computer.
 
 ## Building
 
