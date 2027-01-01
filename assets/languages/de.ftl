@@ -376,6 +376,7 @@ error-cut-off = das Herunterladen wurde unterbrochen
 error-disk = die Datei konnte nicht geschrieben werden; ist der Datenträger voll?
 error-file-not-written = die Datei konnte nicht geschrieben werden
 error-empty-file = der Server hat eine leere Datei gesendet
+error-web-page = der Server hat statt der Folge eine Webseite gesendet
 
 error-newer-library = sie wurde von einer neueren Version der App erstellt
 error-records-unread = die Aufzeichnung der heruntergeladenen Folgen konnte nicht gelesen werden

@@ -58,8 +58,10 @@ new episodes. Files are written as `.part` and renamed when finished, so a
 stopped or failed download never looks complete. Stopping, with **Stop** or
 Escape, deletes the `.part` files in the folders of the podcasts being
 downloaded, so nothing unfinished is left behind; so does closing the app
-mid-download. An episode whose server sends nothing for a minute is given up
-on and counted as failed.
+mid-download. An episode whose server sends nothing for a minute, or sends a web
+page instead, is given up on and counted as failed. If a server hangs up while
+downloading is paused, the episode carries on from the same place once resumed,
+or starts again if the server can't do that.
 
 ## Playing episodes
 

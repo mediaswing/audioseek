@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::attributes::Attribute;
+use quick_xml::events::{BytesRef, BytesStart, Event};
 
 use crate::i18n::t;
 
@@ -28,6 +29,15 @@ impl PubDate {
     /// As early, unreleased versions named files: `2026-03-05`.
     pub fn iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    /// Minutes since a fixed day long ago, to tell how far apart two dates are.
+    pub fn minutes(self) -> i64 {
+        // Counted from March, so that a leap day is the last of its year.
+        let (year, month) = (i64::from(self.year), i64::from(self.month));
+        let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+        let days = year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + i64::from(self.day);
+        days * 24 * 60 + i64::from(self.seconds / 60)
     }
 
     /// As files are named: day, month, two-digit year, then the hour on the
@@ -85,14 +95,14 @@ pub fn fetch(url: &str) -> anyhow::Result<Feed> {
         bail!(t!("error-feed-address"));
     }
     let mut reply = agent().get(url).call().with_context(|| t!("error-feed-download"))?;
+    let charset = reply.body().charset().map(str::to_owned);
     let bytes = reply
         .body_mut()
         .with_config()
         .limit(MAX_FEED_BYTES)
         .read_to_vec()
         .with_context(|| t!("error-feed-download"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut feed = parse(text.trim_start_matches('\u{feff}'))?;
+    let mut feed = parse(&decode(&bytes, charset.as_deref()))?;
     // A few feeds give episode addresses relative to the feed's own.
     for episode in &mut feed.episodes {
         if let Ok(full) = parsed.join(&episode.url) {
@@ -100,6 +110,45 @@ pub fn fetch(url: &str) -> anyhow::Result<Feed> {
         }
     }
     Ok(feed)
+}
+
+/// An XML file's text, without any byte order mark. Text that is valid UTF-8 is
+/// taken to be, as some files say they are in something else. Otherwise it is in
+/// the encoding the file says, or else `charset`, the one its server gave.
+pub fn decode(bytes: &[u8], charset: Option<&str>) -> String {
+    let wide = match bytes {
+        // UTF-16 without a byte order mark: "<" is followed or preceded by a zero.
+        [b'<', 0, ..] => Some(encoding_rs::UTF_16LE),
+        [0, b'<', ..] => Some(encoding_rs::UTF_16BE),
+        _ => None,
+    };
+    if let Some(encoding) = encoding_rs::Encoding::for_bom(bytes).map(|(encoding, _)| encoding).or(wide) {
+        return encoding.decode(bytes).0.into_owned();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let known = |label: &str| encoding_rs::Encoding::for_label(label.as_bytes());
+    let encoding =
+        declared_encoding(bytes).as_deref().and_then(known).or(charset.and_then(known)).unwrap_or(encoding_rs::UTF_8);
+    encoding.decode_without_bom_handling(bytes).0.into_owned()
+}
+
+/// The encoding named in `<?xml version="1.0" encoding="ISO-8859-1"?>`.
+fn declared_encoding(bytes: &[u8]) -> Option<String> {
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
+    let declaration = start.trim_start().strip_prefix("<?xml")?.split("?>").next()?;
+    let value = declaration.split_once("encoding")?.1.trim_start().strip_prefix('=')?.trim_start();
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    value[1..].split(quote).next().map(str::to_owned)
+}
+
+/// Reads XML, allowing an `&` on its own, as in "Q & A". It should be written
+/// `&amp;`, but feeds and OPML files made by hand often have it.
+pub fn xml_reader(xml: &str) -> quick_xml::Reader<&[u8]> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    reader.config_mut().allow_dangling_amp = true;
+    reader
 }
 
 /// Which element's text is being collected.
@@ -144,7 +193,7 @@ impl Draft {
 
 /// The episodes in a feed's XML.
 pub fn parse(xml: &str) -> anyhow::Result<Feed> {
-    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut reader = xml_reader(xml);
     let mut feed = Feed::default();
     let mut seen_feed = false;
     let mut draft: Option<Draft> = None;
@@ -282,15 +331,34 @@ fn offer_file(draft: &mut Draft, e: &BytesStart) {
 }
 
 /// An attribute's value, with entities such as `&amp;` and `&eacute;` replaced.
-pub fn attribute_value(attr: &quick_xml::events::attributes::Attribute) -> Option<String> {
-    let resolve = |name: &str| {
-        quick_xml::escape::resolve_predefined_entity(name).or_else(|| quick_xml::escape::resolve_html5_entity(name))
+/// An `&` that doesn't start one, as in `?a=1&b=2`, is kept as it is.
+pub fn attribute_value(attr: &Attribute) -> Option<String> {
+    let value = |attr: &Attribute| {
+        attr.normalized_value_with(quick_xml::XmlVersion::Implicit1_0, 4, named_entity).ok().map(|v| v.into_owned())
     };
-    attr.normalized_value_with(quick_xml::XmlVersion::Implicit1_0, 4, resolve).ok().map(|v| v.into_owned())
+    value(attr).or_else(|| value(&Attribute { key: attr.key, value: escape_bare_ampersands(&attr.value).into() }))
+}
+
+fn named_entity(name: &str) -> Option<&'static str> {
+    quick_xml::escape::resolve_predefined_entity(name).or_else(|| quick_xml::escape::resolve_html5_entity(name))
+}
+
+/// `text` with `&amp;` for each `&` that doesn't start an entity.
+fn escape_bare_ampersands(text: &str) -> String {
+    let mut parts = text.split('&');
+    let mut escaped = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let is_entity = part.split_once(';').is_some_and(|(name, _)| {
+            named_entity(name).is_some() || matches!(BytesRef::new(name).resolve_char_ref(), Ok(Some(_)))
+        });
+        escaped.push_str(if is_entity { "&" } else { "&amp;" });
+        escaped.push_str(part);
+    }
+    escaped
 }
 
 /// What an entity such as `&amp;`, `&#8217;` or `&eacute;` stands for.
-fn entity(r: &quick_xml::events::BytesRef) -> String {
+fn entity(r: &BytesRef) -> String {
     let name: &str = r;
     if let Ok(Some(c)) = r.resolve_char_ref() {
         return c.to_string();
@@ -474,6 +542,14 @@ mod tests {
     }
 
     #[test]
+    fn counts_the_minutes_between_dates() {
+        let apart = |a: &str, b: &str| parse_date(b).unwrap().minutes() - parse_date(a).unwrap().minutes();
+        assert_eq!(apart("2024-02-28T23:00:00", "2024-03-01T01:30:00"), 24 * 60 + 150, "a leap day");
+        assert_eq!(apart("2023-12-31", "2024-01-01"), 24 * 60);
+        assert_eq!(apart("2023-01-01", "2024-01-01"), 365 * 24 * 60);
+    }
+
+    #[test]
     fn refuses_what_isnt_a_date() {
         for text in ["", "yesterday", "Thu, 29 Feb 2023 12:00:00 GMT", "2024-13-01", "Marvel 5 2024", "31 Apr 2024"] {
             assert_eq!(parse_date(text), None, "{text}");
@@ -545,6 +621,33 @@ mod tests {
         assert_eq!(feed.episodes.len(), 1);
         assert_eq!(feed.episodes[0].url, "https://example.com/first.ogg");
         assert_eq!(feed.episodes[0].date, Some(PubDate { seconds: 28800, ..date(2024, 6, 1) }), "published wins");
+    }
+
+    #[test]
+    fn an_ampersand_on_its_own_loses_nothing() {
+        let xml = r#"<rss><channel><title>Q&A</title>
+<item><title>Q & A &amp; more, AT&T</title><enclosure url="https://e.com/a.mp3?x=1&y=2&amp;z=&#51;&copy=4" length="5"/></item>
+</channel></rss>"#;
+        let feed = parse(xml).unwrap();
+        assert_eq!(feed.title.as_deref(), Some("Q&A"));
+        assert_eq!(feed.episodes[0].title, "Q & A & more, AT&T");
+        assert_eq!(feed.episodes[0].url, "https://e.com/a.mp3?x=1&y=2&z=3&copy=4");
+        assert_eq!(feed.episodes[0].length, Some(5));
+    }
+
+    #[test]
+    fn reads_text_that_isnt_utf_8() {
+        let latin = b"<?xml version='1.0' encoding='ISO-8859-1'?><a>Caf\xe9</a>";
+        assert!(decode(latin, None).ends_with("<a>Café</a>"));
+        assert!(decode(latin, Some("utf-8")).ends_with("<a>Café</a>"), "the file knows better than its server");
+        assert_eq!(decode(b"<a>Caf\xe9</a>", Some("windows-1252")), "<a>Café</a>");
+        assert_eq!(decode(b"<a>Caf\xe9</a>", None), "<a>Caf\u{fffd}</a>");
+        let mistaken = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>Café</a>";
+        assert_eq!(decode(mistaken.as_bytes(), None), mistaken, "UTF-8, whatever it says");
+        assert_eq!(decode("\u{feff}<a>é</a>".as_bytes(), None), "<a>é</a>");
+        let wide: Vec<u8> = "<a>é</a>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode(&wide, None), "<a>é</a>");
+        assert_eq!(decode(&[&[0xff, 0xfe], &wide[..]].concat(), None), "<a>é</a>");
     }
 
     #[test]

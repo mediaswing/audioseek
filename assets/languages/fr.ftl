@@ -374,6 +374,7 @@ error-cut-off = le téléchargement a été interrompu
 error-disk = le fichier n’a pas pu être écrit ; le disque est-il plein ?
 error-file-not-written = le fichier n’a pas pu être écrit
 error-empty-file = le serveur a envoyé un fichier vide
+error-web-page = le serveur a envoyé une page web au lieu de l’épisode
 
 error-newer-library = elle a été créée par une version plus récente de l’application
 error-records-unread = le registre des épisodes téléchargés n’a pas pu être lu

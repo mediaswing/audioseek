@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
+/// rfd shows its message boxes with zenity. Without it every question would be
+/// answered No, including whether to start downloading.
 const DEB_DEPENDS: &str = "libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, \
-libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0";
+libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, zenity";
 const DEB_RECOMMENDS: &str = "xdg-desktop-portal, at-spi2-core, orca";
 
 /// `Exec`, `StartupWMClass` and the file's own name are the executable's name,

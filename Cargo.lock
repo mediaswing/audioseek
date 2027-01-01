@@ -398,6 +398,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "encoding_rs",
  "fluent-bundle",
  "log",
  "quick-xml 0.42.0",

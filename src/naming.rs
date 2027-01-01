@@ -209,18 +209,23 @@ pub fn extension_of(episode: &Episode) -> String {
     extension(&episode.url, episode.mime.as_deref())
 }
 
-/// The file's extension: the one on the end of its address, or else the one
-/// its type calls for, or else `mp3`, as most podcasts are.
+/// The extensions an episode's file can have. Any other on the end of its address
+/// isn't used: a feed mustn't be able to put a program in the folder, and `.part`
+/// is for downloads that aren't finished.
+const EXTENSIONS: [&str; 31] = [
+    "mp3", "m4a", "m4b", "mp4", "m4v", "aac", "ogg", "oga", "ogv", "opus", "flac", "wav", "wma", "wmv", "webm", "weba",
+    "mov", "mkv", "mka", "avi", "aif", "aiff", "mp2", "mpg", "mpeg", "mpga", "3gp", "amr", "caf", "pdf", "epub",
+];
+
+/// The file's extension: the one on the end of its address if it is in
+/// [`EXTENSIONS`], or else the one its type calls for, or else `mp3`, as most
+/// podcasts are.
 pub fn extension(url: &str, mime: Option<&str>) -> String {
     let from_url = url::Url::parse(url).ok().and_then(|u| {
         let last = u.path_segments()?.next_back()?.to_owned();
         let (_, ext) = last.rsplit_once('.')?;
         let ext = ext.to_ascii_lowercase();
-        // "episode.2024" ends in a number, not an extension.
-        let looks_right = ext.len() <= 5
-            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
-            && ext.bytes().any(|b| b.is_ascii_alphabetic());
-        (looks_right && !is_page(&ext)).then_some(ext)
+        EXTENSIONS.contains(&ext.as_str()).then_some(ext)
     });
     if let Some(ext) = from_url {
         return ext;
@@ -239,11 +244,6 @@ pub fn extension(url: &str, mime: Option<&str>) -> String {
         _ => "mp3",
     }
     .to_owned()
-}
-
-/// Addresses ending like a web page or script say nothing about the file.
-fn is_page(ext: &str) -> bool {
-    matches!(ext, "html" | "htm" | "php" | "asp" | "aspx" | "jsp" | "cgi")
 }
 
 /// A folder name for a podcast, from its title, that isn't in `taken`. Two
@@ -461,6 +461,10 @@ mod tests {
         assert_eq!(extension("https://e.com/ep.weird-thing", Some("audio/ogg")), "ogg");
         assert_eq!(extension("https://e.com/episode.2024", Some("audio/x-m4a")), "m4a");
         assert_eq!(extension("https://e.com/show.m4a", None), "m4a");
+        // Never a program, nor what unfinished downloads end in.
+        for ending in ["exe", "lnk", "part", "sh"] {
+            assert_eq!(extension(&format!("https://e.com/show.{ending}"), Some("audio/mpeg")), "mp3");
+        }
     }
 
     #[test]

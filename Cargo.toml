@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 dirs = "6"
+# Reads feeds and OPML files that aren't in UTF-8.
+encoding_rs = "0.8"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 # The emoji font has the icons on the tabs, whatever fonts the computer has.
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }

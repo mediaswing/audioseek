@@ -374,6 +374,7 @@ error-cut-off = la descarga se ha interrumpido
 error-disk = no se ha podido escribir el archivo; quizá el disco esté lleno
 error-file-not-written = no se ha podido escribir el archivo
 error-empty-file = el servidor ha enviado un archivo vacío
+error-web-page = el servidor ha enviado una página web en lugar del episodio
 
 error-newer-library = se creó con una versión más reciente de la aplicación
 error-records-unread = no se ha podido leer el registro de episodios descargados

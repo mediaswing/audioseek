@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -66,8 +66,8 @@ impl Summary {
 pub struct Control {
     stop: AtomicBool,
     paused: AtomicBool,
-    /// How many times it has been paused, so that measuring the connection can
-    /// tell if it was, even once it has been resumed.
+    /// How many times it has been paused, so that a download, or measuring the
+    /// connection, can tell if it was, even once it has been resumed.
     pauses: AtomicUsize,
     /// The answer to the estimate: 0 not yet, 1 download, 2 don't.
     answer: AtomicU8,
@@ -378,7 +378,7 @@ fn measure_speed_once(url: &str, control: &Control) -> Option<Speed> {
         return None;
     }
     let asked = Instant::now();
-    let pieces = fetch_in_background(url);
+    let pieces = fetch_in_background(url, None);
     match wait(&pieces, control, STALL) {
         Wait::Got(Piece::Started(_)) => {}
         Wait::Got(Piece::Failed(e)) => {
@@ -492,6 +492,10 @@ fn failed(rep: &Reporter, summary: &mut Summary, text: String) {
 }
 
 /// Downloads `url` to `path`. Returns `false` if stopped first, leaving nothing behind.
+///
+/// A server can hang up on a download that is paused for long. So if it fails
+/// after being paused, it is asked for again, carrying on from the same place if
+/// the server can.
 fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<f32>)) -> anyhow::Result<bool> {
     let parsed = url::Url::parse(url).with_context(|| t!("error-episode-address"))?;
     anyhow::ensure!(matches!(parsed.scheme(), "http" | "https"), t!("error-episode-address"));
@@ -499,44 +503,22 @@ fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<
     part.push(".part");
     let part = PathBuf::from(part);
 
-    let pieces = fetch_in_background(url);
-    let total = match wait(&pieces, control, STALL) {
-        Wait::Got(Piece::Started(total)) => total,
-        Wait::Got(Piece::Failed(e)) => return Err(e),
-        Wait::Got(_) | Wait::Gone => anyhow::bail!(t!("error-episode-not-sent")),
-        Wait::Silent => anyhow::bail!(t!("error-server-silent")),
-        Wait::Stopped => return Ok(false),
-    };
-    let mut file =
-        std::fs::File::create(&part).with_context(|| t!("error-path-not-made", path = part.display().to_string()))?;
-    let result = (|| {
-        let mut got: u64 = 0;
-        let mut last_report = Instant::now();
-        progress(total.map(|_| 0.0));
-        loop {
-            let data = match wait(&pieces, control, STALL) {
-                Wait::Got(Piece::Data(data)) => data,
-                Wait::Got(Piece::Done) => break,
-                Wait::Got(Piece::Failed(e)) => return Err(e),
-                Wait::Got(Piece::Started(_)) | Wait::Gone => anyhow::bail!(t!("error-cut-off")),
-                Wait::Silent => anyhow::bail!(t!("error-server-stopped")),
-                Wait::Stopped => return Ok(false),
-            };
-            file.write_all(&data).with_context(|| t!("error-disk"))?;
-            got += data.len() as u64;
-            if last_report.elapsed() > Duration::from_millis(250) {
-                last_report = Instant::now();
-                progress(total.map(|t| (got as f32 / t as f32).min(1.0)));
+    let mut partial = Partial::default();
+    let result = loop {
+        // Waits if paused, so that only a pause from here on counts.
+        if control.should_stop() {
+            break Ok(false);
+        }
+        let pauses = control.pauses.load(Ordering::SeqCst);
+        match download_rest(url, &part, &mut partial, control, &progress) {
+            Err(e) if control.pauses.load(Ordering::SeqCst) != pauses => {
+                log::info!("Asking for {} again, as it was paused and then failed: {e:#}", path.display());
             }
+            result => break result,
         }
-        anyhow::ensure!(got > 0, t!("error-empty-file"));
-        if let Some(total) = total {
-            anyhow::ensure!(got >= total, t!("error-cut-off"));
-        }
-        file.sync_all().with_context(|| t!("error-file-not-written"))?;
-        Ok(true)
-    })();
-    drop(file);
+    };
+    let made = partial.file.is_some();
+    drop(partial);
     match result {
         Ok(true) => {
             std::fs::rename(&part, path)
@@ -544,10 +526,74 @@ fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<
             Ok(true)
         }
         other => {
-            let _ = std::fs::remove_file(&part);
+            if made {
+                let _ = std::fs::remove_file(&part);
+            }
             other
         }
     }
+}
+
+/// What has been downloaded of an episode so far.
+#[derive(Default)]
+struct Partial {
+    /// The `.part` file, once the server has answered.
+    file: Option<std::fs::File>,
+    got: u64,
+    /// What the server said identifies this version of the file, if anything.
+    version: Option<String>,
+}
+
+/// Downloads what `partial` doesn't have yet into `part`. Returns `false` if stopped first.
+fn download_rest(
+    url: &str,
+    part: &Path,
+    partial: &mut Partial,
+    control: &Control,
+    progress: &impl Fn(Option<f32>),
+) -> anyhow::Result<bool> {
+    // Without a version to go by, the file may have changed, so it starts again.
+    let resume = partial.version.clone().filter(|_| partial.got > 0).map(|version| Resume { at: partial.got, version });
+    let pieces = fetch_in_background(url, resume);
+    let started = match wait(&pieces, control, STALL) {
+        Wait::Got(Piece::Started(started)) => started,
+        Wait::Got(Piece::Failed(e)) => return Err(e),
+        Wait::Got(_) | Wait::Gone => anyhow::bail!(t!("error-episode-not-sent")),
+        Wait::Silent => anyhow::bail!(t!("error-server-silent")),
+        Wait::Stopped => return Ok(false),
+    };
+    if !started.resumed {
+        let file = std::fs::File::create(part)
+            .with_context(|| t!("error-path-not-made", path = part.display().to_string()))?;
+        *partial = Partial { file: Some(file), got: 0, version: started.version };
+    }
+    let Partial { file: Some(file), got, .. } = partial else { anyhow::bail!(t!("error-cut-off")) };
+    let total = started.total;
+    let fraction = |got: u64| total.map(|t| (got as f32 / t as f32).min(1.0));
+    let mut last_report = Instant::now();
+    progress(fraction(*got));
+    loop {
+        let data = match wait(&pieces, control, STALL) {
+            Wait::Got(Piece::Data(data)) => data,
+            Wait::Got(Piece::Done) => break,
+            Wait::Got(Piece::Failed(e)) => return Err(e),
+            Wait::Got(Piece::Started(_)) | Wait::Gone => anyhow::bail!(t!("error-cut-off")),
+            Wait::Silent => anyhow::bail!(t!("error-server-stopped")),
+            Wait::Stopped => return Ok(false),
+        };
+        file.write_all(&data).with_context(|| t!("error-disk"))?;
+        *got += data.len() as u64;
+        if last_report.elapsed() > Duration::from_millis(250) {
+            last_report = Instant::now();
+            progress(fraction(*got));
+        }
+    }
+    anyhow::ensure!(*got > 0, t!("error-empty-file"));
+    if let Some(total) = total {
+        anyhow::ensure!(*got >= total, t!("error-cut-off"));
+    }
+    file.sync_all().with_context(|| t!("error-file-not-written"))?;
+    Ok(true)
 }
 
 /// How long a server may send nothing before an episode is given up on.
@@ -558,51 +604,99 @@ const FEED_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// What a download running on a thread of its own sends back.
 enum Piece {
-    /// The server has answered, with the file's size if it gave one.
-    Started(Option<u64>),
+    /// The server has answered.
+    Started(Started),
     Data(Vec<u8>),
     /// All of it has come.
     Done,
     Failed(anyhow::Error),
 }
 
+/// What a server says before it sends a file.
+struct Started {
+    /// The whole file's size, if it gave one.
+    total: Option<u64>,
+    /// Only the rest of the file is coming, as was asked.
+    resumed: bool,
+    version: Option<String>,
+}
+
+/// Where to carry on from in a file, if it is still the same version.
+struct Resume {
+    at: u64,
+    version: String,
+}
+
 /// Downloads `url` on a thread of its own, sending back what comes. Waiting
 /// on the network happens there, so a slow or silent server never holds up
 /// Stop. The thread ends when the download does or the receiver is dropped.
-fn fetch_in_background(url: &str) -> Receiver<Piece> {
+fn fetch_in_background(url: &str, resume: Option<Resume>) -> Receiver<Piece> {
     // A few pieces ahead at most, so a slow disk doesn't fill the memory.
     let (tx, rx) = sync_channel(4);
     let url = url.to_owned();
     std::thread::spawn(move || {
-        let reply = match feed::agent().get(&url).call() {
-            Ok(reply) => reply,
-            Err(e) => {
-                let _ = tx.send(Piece::Failed(anyhow::Error::new(e).context(t!("error-episode-not-sent"))));
-                return;
-            }
-        };
-        let total = reply.body().content_length().filter(|n| *n > 0);
-        if tx.send(Piece::Started(total)).is_err() {
-            return;
-        }
-        let mut reader = reply.into_body().into_with_config().limit(u64::MAX).reader();
-        loop {
-            let mut buffer = vec![0u8; 256 * 1024];
-            let piece = match reader.read(&mut buffer) {
-                Ok(0) => Piece::Done,
-                Ok(read) => {
-                    buffer.truncate(read);
-                    Piece::Data(buffer)
-                }
-                Err(e) => Piece::Failed(anyhow::Error::new(e).context(t!("error-cut-off"))),
-            };
-            let last = !matches!(piece, Piece::Data(_));
-            if tx.send(piece).is_err() || last {
-                return;
-            }
+        if let Err(e) = fetch_pieces(&url, resume, &tx) {
+            let _ = tx.send(Piece::Failed(e));
         }
     });
     rx
+}
+
+/// Sends what comes from `url` to `tx`, until it ends or nobody is listening.
+fn fetch_pieces(url: &str, resume: Option<Resume>, tx: &SyncSender<Piece>) -> anyhow::Result<()> {
+    let mut request = feed::agent().get(url);
+    if let Some(Resume { at, version }) = &resume {
+        // A server whose file has changed sends all of it instead.
+        request = request.header("Range", format!("bytes={at}-")).header("If-Range", version);
+    }
+    let reply = request.call().with_context(|| t!("error-episode-not-sent"))?;
+    let header = |name: &str| reply.headers().get(name).and_then(|v| v.to_str().ok());
+    let resumed_at = if reply.status().as_u16() == 206 {
+        let at = resume.map_or(0, |r| r.at);
+        let right_place = header("content-range").is_some_and(|r| r.starts_with(&format!("bytes {at}-")));
+        anyhow::ensure!(right_place, t!("error-cut-off"));
+        at
+    } else {
+        0
+    };
+    // A weak ETag, W/"...", doesn't promise that every byte is the same.
+    let version = header("etag").filter(|tag| tag.starts_with('"')).or(header("last-modified")).map(str::to_owned);
+    let html = reply
+        .body()
+        .mime_type()
+        .is_some_and(|m| ["text/html", "application/xhtml+xml"].iter().any(|page| m.eq_ignore_ascii_case(page)));
+    let total = reply.body().content_length().filter(|n| *n > 0).map(|n| n + resumed_at);
+    let resumed = resumed_at > 0;
+    if tx.send(Piece::Started(Started { total, resumed, version })).is_err() {
+        return Ok(());
+    }
+    let mut reader = reply.into_body().into_with_config().limit(u64::MAX).reader();
+    let mut first = !resumed;
+    loop {
+        let mut buffer = vec![0u8; 256 * 1024];
+        let read = reader.read(&mut buffer).with_context(|| t!("error-cut-off"))?;
+        if read == 0 {
+            let _ = tx.send(Piece::Done);
+            return Ok(());
+        }
+        buffer.truncate(read);
+        if std::mem::take(&mut first) {
+            anyhow::ensure!(!is_web_page(&buffer, html), t!("error-web-page"));
+        }
+        if tx.send(Piece::Data(buffer)).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// Whether a file that starts with `start` is a web page, such as a Wi-Fi
+/// network's login page or a host's "not found", sent in place of an episode.
+/// `html` is whether the server calls it one. That alone doesn't settle it, as
+/// some servers give the wrong type for audio, which never starts with `<`.
+fn is_web_page(start: &[u8], html: bool) -> bool {
+    let start = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start).trim_ascii_start();
+    let begins = |tag: &[u8]| start.get(..tag.len()).is_some_and(|s| s.eq_ignore_ascii_case(tag));
+    begins(b"<!doctype html") || begins(b"<html") || (html && begins(b"<"))
 }
 
 /// Reads a feed on a thread of its own, so Stop needn't wait for it. `None`
@@ -909,6 +1003,100 @@ mod tests {
         let error = download(&address, &path, &Control::default(), |_| {}).unwrap_err();
         assert_eq!(error.to_string(), "the server stopped sending the episode");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "the .part file is removed");
+    }
+
+    /// A server that hangs up part of the way through the first time it is asked
+    /// for a file, then does as `again` says with the headers it is sent.
+    /// Returns the file's address.
+    fn server_that_hangs_up(version: &'static str, again: fn(&str) -> Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/episode.mp3", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (number, mut stream) in listener.incoming().flatten().enumerate() {
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                if number == 0 {
+                    let head = format!("HTTP/1.1 200 OK\r\n{version}Content-Length: 10\r\n\r\n01234");
+                    let _ = stream.write_all(head.as_bytes());
+                    std::thread::sleep(Duration::from_millis(600));
+                } else {
+                    let _ = stream.write_all(&again(&String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()));
+                }
+            }
+        });
+        address
+    }
+
+    /// Downloads `address`, pausing after 200 ms for a second. Returns the file.
+    fn download_with_a_pause(address: &str) -> anyhow::Result<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.mp3");
+        let control = Arc::new(Control::default());
+        let pauser = control.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            pauser.set_paused(true);
+            std::thread::sleep(Duration::from_secs(1));
+            pauser.set_paused(false);
+        });
+        let result = download(address, &path, &control, |_| {});
+        assert!(!dir.path().join("x.mp3.part").exists());
+        result.map(|done| {
+            assert!(done);
+            std::fs::read_to_string(&path).unwrap()
+        })
+    }
+
+    #[test]
+    fn a_download_cut_off_while_paused_carries_on_from_the_same_place() {
+        let address = server_that_hangs_up("ETag: \"v1\"\r\n", |request| {
+            assert!(request.contains("range: bytes=5-\r\n") && request.contains("if-range: \"v1\"\r\n"), "{request}");
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\n56789".to_vec()
+        });
+        assert_eq!(download_with_a_pause(&address).unwrap(), "0123456789");
+    }
+
+    #[test]
+    fn a_download_cut_off_while_paused_starts_again_if_it_must() {
+        // The file has changed since, so the server sends all of it.
+        let whole = |_: &str| b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew".to_vec();
+        assert_eq!(download_with_a_pause(&server_that_hangs_up("ETag: \"v1\"\r\n", whole)).unwrap(), "new");
+        // Nothing says which version it was, so the rest isn't asked for.
+        let address = server_that_hangs_up("", |request| {
+            assert!(!request.contains("range:"), "{request}");
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew".to_vec()
+        });
+        assert_eq!(download_with_a_pause(&address).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_download_cut_off_without_a_pause_fails() {
+        let address = server_that_hangs_up("ETag: \"v1\"\r\n", |_| panic!("asked again"));
+        let dir = tempfile::tempdir().unwrap();
+        let error = download(&address, &dir.path().join("x.mp3"), &Control::default(), |_| {}).unwrap_err();
+        assert!(error.to_string().starts_with("the download was cut off"), "{error:#}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "the .part file is removed");
+    }
+
+    #[test]
+    fn a_web_page_isnt_an_episode() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/episode.mp3", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 15\r\n\r\n<p>Log in</p>\r\n",
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let error = download(&address, &dir.path().join("x.mp3"), &Control::default(), |_| {}).unwrap_err();
+        assert_eq!(error.to_string(), "the server sent a web page instead of the episode");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        assert!(is_web_page(b"\xef\xbb\xbf\n<!DOCTYPE HTML><html>", false), "whatever its type");
+        assert!(!is_web_page(b"ID3\x04", true), "audio with the wrong type");
     }
 
     #[test]

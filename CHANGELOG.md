@@ -9,6 +9,25 @@ notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Episodes are no longer all downloaded again when a podcast's feed starts giving
+  its dates in another time zone, as can happen when it moves to another host.
+- A feed or OPML file with an `&` that should have been written `&amp;` no longer
+  fails to open, or loses the podcasts or episodes that have one.
+- Feeds and OPML files that aren't in UTF-8 no longer lose their accented letters.
+- A web page sent in place of an episode, such as a Wi-Fi login page, is counted
+  as a failure rather than saved as the episode.
+- An episode no longer fails because its server hung up while downloading was
+  paused.
+- The Ubuntu package installs `zenity`, which shows the app's questions. Without
+  it, downloading never started.
+
+### Security
+
+- A feed can no longer choose any ending for an episode's file, such as `.exe`.
+  Only those of audio, video and documents are used.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added

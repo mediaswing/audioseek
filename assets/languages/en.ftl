@@ -399,6 +399,7 @@ error-cut-off = the download was cut off
 error-disk = the file could not be written; is the disk full?
 error-file-not-written = the file could not be written
 error-empty-file = the server sent an empty file
+error-web-page = the server sent a web page instead of the episode
 
 error-newer-library = it was made by a newer version of the app
 error-records-unread = the record of downloaded episodes could not be read

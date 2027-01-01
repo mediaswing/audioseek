@@ -79,6 +79,29 @@ impl Record {
     }
 }
 
+/// Whether `record` is `episode` though their dates differ. A podcast that moves
+/// to another host often has its dates in another time zone from then on.
+/// Otherwise every episode of it would be downloaded again.
+fn same_but_for_date(record: &Record, episode: &Episode) -> bool {
+    let same_guid = match (&record.guid, &episode.guid) {
+        (Some(a), Some(b)) if a == b => true,
+        (Some(_), Some(_)) => return false,
+        _ => false,
+    };
+    if record.url == episode.url {
+        return true;
+    }
+    // Some feeds number their episodes from the newest, so a guid can pass from
+    // one to the next. With a new address as well, the dates must be no further
+    // apart than time zones are.
+    let before = record.published.as_deref().and_then(crate::feed::parse_date);
+    let zone_changed = before.zip(episode.date).is_some_and(|(before, now)| {
+        let apart = (before.minutes() - now.minutes()).abs();
+        apart <= 14 * 60 && apart % 15 == 0 && before.seconds % 60 == now.seconds % 60
+    });
+    same_guid && zone_changed && record.title == episode.title
+}
+
 fn published(episode: &Episode) -> Option<String> {
     episode
         .date
@@ -257,7 +280,8 @@ impl Records {
 }
 
 /// The record of each episode, if it has one, in the order of `episodes`. No
-/// record is given to two episodes, and the surest matches are made first.
+/// record is given to two episodes, and the surest matches are made first:
+/// those with the same date and time, then those whose date has changed.
 fn match_up(records: &[Record], episodes: &[Episode]) -> Vec<Option<Record>> {
     let mut by_date: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
     for (index, record) in records.iter().enumerate() {
@@ -280,7 +304,54 @@ fn match_up(records: &[Record], episodes: &[Episode]) -> Vec<Option<Record>> {
             found[index] = Some(records[record].clone());
         }
     }
+    // A feed with one episode may give each new one the same address and guid.
+    if episodes.len() < 2 {
+        return found;
+    }
+    // Then those whose date has changed, going only by guids and addresses that
+    // no other episode or record has.
+    let guids = Unique::new(records.iter().map(|r| r.guid.as_deref()), episodes.iter().map(|e| e.guid.as_deref()));
+    let urls = Unique::new(records.iter().map(|r| Some(&*r.url)), episodes.iter().map(|e| Some(&*e.url)));
+    for (index, episode) in episodes.iter().enumerate().filter(|(i, _)| found[*i].is_none()).collect::<Vec<_>>() {
+        let candidates = [guids.record(episode.guid.as_deref()), urls.record(Some(&episode.url))];
+        let same = |record: &usize| !used.contains(record) && same_but_for_date(&records[*record], episode);
+        if let Some(record) = candidates.into_iter().flatten().find(same) {
+            used.insert(record);
+            found[index] = Some(records[record].clone());
+        }
+    }
     found
+}
+
+/// Finds records by a guid or address that only one record and one episode have.
+struct Unique<'a> {
+    /// The record with each, or `None` if it isn't the only one.
+    records: HashMap<&'a str, Option<usize>>,
+    episodes: HashMap<&'a str, usize>,
+}
+
+impl<'a> Unique<'a> {
+    fn new(
+        of_records: impl Iterator<Item = Option<&'a str>>,
+        of_episodes: impl Iterator<Item = Option<&'a str>>,
+    ) -> Self {
+        let mut records = HashMap::new();
+        for (index, value) in of_records.enumerate() {
+            if let Some(value) = value {
+                records.entry(value).and_modify(|only| *only = None).or_insert(Some(index));
+            }
+        }
+        let mut episodes = HashMap::new();
+        for value in of_episodes.flatten() {
+            *episodes.entry(value).or_default() += 1;
+        }
+        Self { records, episodes }
+    }
+
+    fn record(&self, value: Option<&str>) -> Option<usize> {
+        let value = value.filter(|v| self.episodes.get(v) == Some(&1))?;
+        self.records.get(value).copied().flatten()
+    }
 }
 
 /// The names in `dir` that are in use. An empty file isn't a download, so its
@@ -457,6 +528,54 @@ mod tests {
         assert_eq!(files(dir.path()).into_keys().collect::<Vec<_>>(), ["The Pilot.mp3"], "it follows the title");
         let moved = Episode { url: "https://newer.com/1.mp3".into(), guid: Some("new".into()), ..retitled };
         assert!(run(&records, dir.path(), &[moved], Scheme::Title).is_empty());
+    }
+
+    /// `episode` with its time moved by `hours`, as another time zone gives it.
+    fn in_another_zone(episode: &Episode, hours: u32) -> Episode {
+        let date = episode.date.map(|d| PubDate { seconds: d.seconds + hours * 3600, ..d });
+        Episode { date, ..episode.clone() }
+    }
+
+    #[test]
+    fn dates_in_another_time_zone_dont_make_new_episodes() {
+        let before = [episode("News", 6, 8), episode("News", 5, 8)];
+        let same_address = before.clone().map(|e| in_another_zone(&e, 5));
+        let moved = same_address.clone().map(|e| Episode { url: e.url.replace("e.com", "new.com"), ..e });
+        let no_guids = |episodes: &[Episode; 2]| episodes.clone().map(|e| Episode { guid: None, ..e });
+        for (before, after) in [
+            (before.clone(), same_address.clone()),
+            (before.clone(), moved),
+            (no_guids(&before), no_guids(&same_address)),
+        ] {
+            for scheme in Scheme::ALL {
+                let (dir, records) = (tempfile::tempdir().unwrap(), records());
+                run(&records, dir.path(), &before, scheme);
+                assert!(run(&records, dir.path(), &after, scheme).is_empty(), "{scheme:?}");
+                assert_eq!(files(dir.path()).len(), 2);
+                assert!(run(&records, dir.path(), &after, scheme).is_empty(), "{scheme:?}, the next time");
+            }
+        }
+    }
+
+    #[test]
+    fn a_guid_or_address_used_again_is_a_new_episode() {
+        // Numbered from the newest, so each guid passes to the next episode.
+        let numbered =
+            |days: [u8; 2]| [0, 1].map(|i| Episode { guid: Some(i.to_string()), ..episode("News", days[i], 8) });
+        // The same guid for all of them.
+        let shared = |days: [u8; 2]| days.map(|day| Episode { guid: Some("show".into()), ..episode("News", day, 8) });
+        // One episode, always at the same address.
+        let latest = |day| [Episode { guid: None, url: "https://e.com/latest.mp3".into(), ..episode("News", day, 8) }];
+        let cases: [(Vec<Episode>, Vec<Episode>, usize); 3] = [
+            (numbered([6, 5]).into(), numbered([8, 7]).into(), 2),
+            (shared([6, 5]).into(), shared([7, 6]).into(), 1),
+            (latest(5).into(), latest(6).into(), 1),
+        ];
+        for (before, after, new) in cases {
+            let (dir, records) = (tempfile::tempdir().unwrap(), records());
+            run(&records, dir.path(), &before, Scheme::Title);
+            assert_eq!(run(&records, dir.path(), &after, Scheme::Title).len(), new, "{after:?}");
+        }
     }
 
     #[test]

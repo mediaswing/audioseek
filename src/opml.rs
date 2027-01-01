@@ -27,8 +27,7 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Podcast>> {
         bail!(t!("error-opml-too-large", path = path.display().to_string()));
     }
     let bytes = std::fs::read(path).with_context(|| t!("error-path-not-read", path = path.display().to_string()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let podcasts = parse(text.trim_start_matches('\u{feff}'))?;
+    let podcasts = parse(&crate::feed::decode(&bytes, None))?;
     if podcasts.is_empty() {
         bail!(t!("error-opml-empty", path = path.display().to_string()));
     }
@@ -37,7 +36,7 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Podcast>> {
 
 /// The podcasts in an OPML document, in its order, each feed once.
 pub fn parse(xml: &str) -> anyhow::Result<Vec<Podcast>> {
-    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut reader = crate::feed::xml_reader(xml);
     let mut podcasts: Vec<Podcast> = Vec::new();
     let mut seen_opml = false;
     loop {
@@ -118,6 +117,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_feed_address_with_an_ampersand_on_its_own_is_kept() {
+        let podcasts =
+            parse(r#"<opml><body><outline text="Q & A" xmlUrl="https://e.com/f?a=1&b=2"/></body></opml>"#).unwrap();
+        assert_eq!(podcasts, [Podcast { title: "Q & A".into(), feed_url: "https://e.com/f?a=1&b=2".into() }]);
+    }
+
+    #[test]
+    fn reads_a_file_that_isnt_utf_8() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latin.opml");
+        let xml = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><opml><body><outline text=\"Caf\xe9\" xmlUrl=\"https://e.com/f\"/></body></opml>";
+        std::fs::write(&path, xml).unwrap();
+        assert_eq!(read(&path).unwrap()[0].title, "Café");
     }
 
     #[test]
