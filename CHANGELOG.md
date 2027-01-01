@@ -9,6 +9,21 @@ notes.
 
 ## [Unreleased]
 
+## [1.3.8] - 2027-01-01
+
+### Added
+
+- Choose which episodes of a podcast to download. Right-click a podcast's name, or use
+  its new **Options** link on the Podcasts tab, to list its episodes and tick the ones
+  you want.
+- Give a podcast a date, in the same place, and **Download All** leaves out its episodes
+  published before then.
+
+### Changed
+
+- The list of podcasts is kept in a new format. Version 1.3.2 and earlier can't open it
+  once this version has.
+
 ### Fixed
 
 - Settings that can't be read are copied to `settings.damaged.json` before they are

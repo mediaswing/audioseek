@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::feed::{self, PubDate};
 use crate::i18n::t;
 use crate::naming;
 use crate::opml::Podcast;
@@ -24,7 +25,12 @@ use crate::records::Records;
 pub const DATABASE_FILE: &str = "podcasts.db";
 
 /// The layout of the database this version makes, in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+
+/// Added in version 3: the date, as `2024-03-05`, that a podcast's episodes are
+/// downloaded from.
+const SINCE_COLUMN: &str = "ALTER TABLE podcasts ADD COLUMN since TEXT;
+     PRAGMA user_version = 3;";
 
 /// Added in version 2. `dir` is the podcast's folder and `folder` its last part.
 const EPISODES_TABLE: &str = "CREATE TABLE IF NOT EXISTS episodes (
@@ -51,6 +57,8 @@ pub struct Saved {
     pub folder: String,
     /// Ticked, to be downloaded by Download All.
     pub selected: bool,
+    /// Download All leaves out episodes published before this date, if there is one.
+    pub since: Option<PubDate>,
 }
 
 /// What the record of downloaded episodes says about a file.
@@ -112,9 +120,11 @@ impl Library {
                      selected INTEGER NOT NULL DEFAULT 1
                  );
                  {EPISODES_TABLE}
+                 {SINCE_COLUMN}
                  COMMIT;"
             ))?,
-            1 => conn.execute_batch(&format!("BEGIN; {EPISODES_TABLE} COMMIT;"))?,
+            1 => conn.execute_batch(&format!("BEGIN; {EPISODES_TABLE} {SINCE_COLUMN} COMMIT;"))?,
+            2 => conn.execute_batch(&format!("BEGIN; {SINCE_COLUMN} COMMIT;"))?,
             SCHEMA_VERSION => {}
             _ => bail!(t!("error-newer-library")),
         }
@@ -163,8 +173,9 @@ impl Library {
 
     /// Every podcast, in the order they were added.
     pub fn podcasts(&self) -> anyhow::Result<Vec<Saved>> {
-        let mut statement =
-            self.conn.prepare_cached("SELECT id, title, feed_url, folder, selected FROM podcasts ORDER BY id")?;
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT id, title, feed_url, folder, selected, since FROM podcasts ORDER BY id")?;
         let rows = statement.query_map([], |row| {
             Ok(Saved {
                 id: row.get(0)?,
@@ -172,6 +183,7 @@ impl Library {
                 feed_url: row.get(2)?,
                 folder: row.get(3)?,
                 selected: row.get(4)?,
+                since: row.get::<_, Option<String>>(5)?.as_deref().and_then(feed::parse_date),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -216,6 +228,11 @@ impl Library {
         Ok(())
     }
 
+    pub fn set_since(&self, id: i64, since: Option<PubDate>) -> anyhow::Result<()> {
+        self.conn.execute("UPDATE podcasts SET since = ?1 WHERE id = ?2", params![since.map(PubDate::iso), id])?;
+        Ok(())
+    }
+
     pub fn remove(&self, id: i64) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM podcasts WHERE id = ?1", [id])?;
         Ok(())
@@ -240,6 +257,8 @@ mod tests {
         assert_eq!(added, Added { new: 2, listed: 2 });
         let first = library.podcasts().unwrap();
         library.set_selected(first[0].id, false).unwrap();
+        let since = feed::parse_date("2024-03-05");
+        library.set_since(first[0].id, since).unwrap();
         drop(library);
 
         // Opened again, as when the app starts, then given a newer OPML file.
@@ -249,6 +268,9 @@ mod tests {
             library.add(&[podcast("News Daily", "https://e.com/a"), podcast("Film", "https://e.com/c")]).unwrap();
         assert_eq!(added, Added { new: 1, listed: 2 });
         let saved = library.podcasts().unwrap();
+        assert_eq!([saved[0].since, saved[1].since], [since, None]);
+        library.set_since(saved[0].id, None).unwrap();
+        assert_eq!(library.podcasts().unwrap()[0].since, None);
         let summary: Vec<(&str, &str, bool)> =
             saved.iter().map(|p| (p.title.as_str(), p.folder.as_str(), p.selected)).collect();
         assert_eq!(summary, [("News Daily", "News", false), ("Sport", "Sport", true), ("Film", "Film", true)]);
@@ -277,7 +299,10 @@ mod tests {
         let mut library = Library::open(&path).unwrap();
         library.add(&[podcast("Show", "https://e.com/1")]).unwrap();
         // As version 1.0.0 left it.
-        library.conn.execute_batch("DROP TABLE episodes; PRAGMA user_version = 1;").unwrap();
+        library
+            .conn
+            .execute_batch("DROP TABLE episodes; ALTER TABLE podcasts DROP COLUMN since; PRAGMA user_version = 1;")
+            .unwrap();
         drop(library);
 
         let library = Library::open(&path).unwrap();
@@ -285,7 +310,30 @@ mod tests {
         assert_eq!(library.podcasts().unwrap().len(), 1);
         let version: i64 = library.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert!(library.records().unwrap().sort_out(&[], dir.path(), naming::Scheme::Title).is_ok());
+        assert!(library.records().unwrap().sort_out(&[], dir.path(), naming::Scheme::Title, |_| true).is_ok());
+    }
+
+    #[test]
+    fn a_database_from_version_2_keeps_its_podcasts_and_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE_FILE);
+        let mut library = Library::open(&path).unwrap();
+        library.add(&[podcast("Show", "https://e.com/1")]).unwrap();
+        library
+            .conn
+            .execute_batch(
+                "INSERT INTO episodes (dir, folder, file_name, url, title) VALUES ('d', 'd', 'a.mp3', 'u', 'A');
+                 ALTER TABLE podcasts DROP COLUMN since;
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        drop(library);
+
+        let library = Library::open(&path).unwrap();
+        assert_eq!(library.podcasts().unwrap()[0].since, None);
+        assert_eq!(library.recorded_in(Path::new("d")).unwrap().len(), 1);
+        let version: i64 = library.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

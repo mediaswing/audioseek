@@ -31,6 +31,16 @@ impl PubDate {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
+    /// The date as the current language writes it, such as `05/03/2026`.
+    pub fn in_words(self) -> String {
+        t!(
+            "date",
+            day = format!("{:02}", self.day),
+            month = format!("{:02}", self.month),
+            year = format!("{:04}", self.year),
+        )
+    }
+
     /// Minutes since a fixed day long ago, to tell how far apart two dates are.
     pub fn minutes(self) -> i64 {
         // Counted from March, so that a leap day is the last of its year.
@@ -389,6 +399,22 @@ pub fn parse_date(text: &str) -> Option<PubDate> {
     iso_date(text).or_else(|| written_date(text))
 }
 
+/// Reads a date someone typed: the day, month and year in numbers, as in
+/// `5/3/2024` or `05.03.24`, the order every language of the app uses, or any
+/// form [`parse_date`] reads. Any time of day is left off.
+pub fn typed_date(text: &str) -> Option<PubDate> {
+    let text = text.trim();
+    let parts: Vec<&str> = text.split(['/', '.', '-', ' ']).filter(|p| !p.is_empty()).collect();
+    let numbers: Option<Vec<u32>> = parts.iter().map(|p| p.parse().ok()).collect();
+    let date = match numbers.as_deref() {
+        Some(&[year, month, day]) if parts[0].len() == 4 => checked(year, month, day, 0),
+        Some(&[day, month, year]) if parts[2].len() == 2 => checked(2000 + year, month, day, 0),
+        Some(&[day, month, year]) => checked(year, month, day, 0),
+        _ => parse_date(text),
+    };
+    date.map(|d| PubDate { seconds: 0, ..d })
+}
+
 fn iso_date(text: &str) -> Option<PubDate> {
     let bytes = text.as_bytes();
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
@@ -546,6 +572,19 @@ mod tests {
         assert_eq!(at("March 5, 2024 10:00 AM"), Some(("2024-03-05".into(), 36000)));
         assert_eq!(at("March 5, 2024 12:15 AM"), Some(("2024-03-05".into(), 900)));
         assert_eq!(at("March 5, 2024 12:15 PM"), Some(("2024-03-05".into(), 44100)));
+    }
+
+    #[test]
+    fn reads_the_dates_people_type() {
+        for text in
+            ["05/03/2024", "5/3/2024", " 5.3.24 ", "05-03-2024", "5 3 2024", "2024-03-05", "5 March 2024", "5. 3. 2024"]
+        {
+            assert_eq!(typed_date(text), Some(date(2024, 3, 5)), "{text}");
+        }
+        for text in ["", "soon", "31/02/2024", "03/2024", "5/3/202", "12/31/2024"] {
+            assert_eq!(typed_date(text), None, "{text}");
+        }
+        assert_eq!(date(2024, 3, 5).in_words(), "05/03/2024");
     }
 
     #[test]

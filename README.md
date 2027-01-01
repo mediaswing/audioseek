@@ -23,8 +23,29 @@ Contrast appearance.
 The app remembers your podcasts, and which are ticked, between runs. Opening
 another OPML file, or the same one after adding to it, adds the podcasts that
 are new and leaves the rest as they are. The Podcasts tab has a table of them
-all, each with a **Remove** link. Removing a podcast asks first, and leaves the
-episodes already downloaded where they are.
+all, each with an **Options** link and a **Remove** link. Removing a podcast
+asks first, and leaves the episodes already downloaded where they are.
+
+### Choosing episodes, or a date to start from
+
+Right-click a podcast's name, on the General or Podcasts tab, for a menu with
+**Choose episodes to download**, **Only download from a date** and **Remove**.
+From the keyboard, the **Options** link beside each podcast on the Podcasts tab
+opens the same options.
+
+- **Choose Episodes** lists every episode in the podcast's feed, newest first, a
+  hundred at a time. Tick the ones you want and press **Download ticked
+  episodes**. They are downloaded once, whatever the podcast's date, and whether
+  or not it is ticked on the General tab. **Download All** still downloads the
+  rest of a podcast that is ticked there, so untick it if you only want the
+  episodes you choose.
+- **Only Download from a Date** has **Download All** leave out the podcast's
+  episodes published before a date, now and in future. Type it as day, month and
+  year, such as `05/03/2024`. Episodes on the day itself are included, and so are
+  any whose feed gives no date. Clear the date to download every episode again.
+  Episodes already downloaded are never deleted.
+
+### Files and folders
 
 Each podcast gets its own folder, and each episode is named by its publication
 date and time unless you choose otherwise: day, month, two-digit year, hour (24-hour clock) and minute,

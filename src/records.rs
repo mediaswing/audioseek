@@ -125,7 +125,7 @@ pub struct Waiting {
 pub struct Sorted {
     /// Oldest first.
     pub waiting: Vec<Waiting>,
-    /// How many episodes are already downloaded.
+    /// How many of the episodes wanted are already downloaded.
     pub there: usize,
 }
 
@@ -141,10 +141,21 @@ impl Records {
         Self { conn }
     }
 
-    /// Works out which of a podcast's `episodes` are already in its folder,
-    /// `dir`, renaming any not named by `scheme`, and names the rest.
-    pub fn sort_out(&self, episodes: &[Episode], dir: &Path, scheme: Scheme) -> anyhow::Result<Sorted> {
-        let ordered = naming::oldest_to_newest(episodes);
+    /// Whether each of a podcast's `episodes` is already in its folder, `dir`.
+    /// Changes nothing.
+    pub fn downloaded(&self, episodes: &[Episode], dir: &Path) -> anyhow::Result<Vec<bool>> {
+        let (found, _) = self.find(episodes, &naming::oldest_to_newest(episodes), dir)?;
+        Ok(found.iter().map(|r| r.as_ref().is_some_and(|r| is_complete(&dir.join(&r.file_name)))).collect())
+    }
+
+    /// The record of each of `episodes`, if it has one or its file is recognised
+    /// by name, and the names of the files, in lower case, that are spoken for.
+    fn find(
+        &self,
+        episodes: &[Episode],
+        ordered: &[usize],
+        dir: &Path,
+    ) -> anyhow::Result<(Vec<Option<Record>>, HashSet<String>)> {
         let known = self.in_dir(dir)?;
         let mut found = match_up(&known, episodes);
         if known.is_empty() {
@@ -159,7 +170,7 @@ impl Records {
         let first_time = known.is_empty() && found.iter().all(Option::is_none);
         let mut claimed: HashSet<String> =
             known.iter().chain(found.iter().flatten()).map(|r| r.file_name.to_lowercase()).collect();
-        let guesses = naming::guesses(episodes, &ordered, first_time);
+        let guesses = naming::guesses(episodes, ordered, first_time);
         for ((record, episode), names) in found.iter_mut().zip(episodes).zip(guesses) {
             if record.is_some() {
                 continue;
@@ -170,6 +181,22 @@ impl Records {
                 *record = Some(Record::new(episode, name));
             }
         }
+        Ok((found, claimed))
+    }
+
+    /// Works out which of a podcast's `episodes` are already in its folder,
+    /// `dir`, renaming any not named by `scheme`, and names the rest. Only those
+    /// `wanted` are counted or left waiting, but `episodes` has to be all of
+    /// them, as which file is whose can depend on the others.
+    pub fn sort_out(
+        &self,
+        episodes: &[Episode],
+        dir: &Path,
+        scheme: Scheme,
+        wanted: impl Fn(&Episode) -> bool,
+    ) -> anyhow::Result<Sorted> {
+        let ordered = naming::oldest_to_newest(episodes);
+        let (mut found, claimed) = self.find(episodes, &ordered, dir)?;
         // Saved in one go, and before any file is renamed.
         let transaction = self.conn.unchecked_transaction()?;
         for (record, episode) in found.iter_mut().zip(episodes) {
@@ -190,7 +217,11 @@ impl Records {
         for index in ordered {
             let episode = &episodes[index];
             let base = scheme.base(episode);
+            let wanted = wanted(episode);
             let Some(mut record) = found[index].take() else {
+                if !wanted {
+                    continue;
+                }
                 let name = format!("{}.{}", namer.name(&base), naming::extension_of(episode));
                 sorted.waiting.push(Waiting { episode: episode.clone(), record: Record::new(episode, name) });
                 continue;
@@ -201,8 +232,8 @@ impl Records {
                     let new = naming::with_stem(&record.file_name, &namer.name(&base));
                     self.rename(&mut record, dir, new);
                 }
-                sorted.there += 1;
-            } else {
+                sorted.there += usize::from(wanted);
+            } else if wanted {
                 // Deleted since, or never finished.
                 let ext = naming::extension_of(episode);
                 let stem = if fits { naming::stem(&record.file_name).to_owned() } else { namer.name(&base) };
@@ -401,7 +432,7 @@ mod tests {
     /// Downloads what is waiting, writing each episode's address in its file.
     /// Returns the addresses downloaded.
     fn run(records: &Records, dir: &Path, episodes: &[Episode], scheme: Scheme) -> Vec<String> {
-        let sorted = records.sort_out(episodes, dir, scheme).unwrap();
+        let sorted = records.sort_out(episodes, dir, scheme, |_| true).unwrap();
         assert_eq!(sorted.there + sorted.waiting.len(), episodes.len());
         let download = |mut w: Waiting| {
             records.save(&mut w.record, dir).unwrap();
@@ -593,5 +624,29 @@ mod tests {
         let empty = place.path().join("empty").join("Show");
         std::fs::create_dir_all(&empty).unwrap();
         assert_eq!(run(&records, &empty, &[episode("News", 7, 0)], Scheme::Title).len(), 1);
+    }
+
+    #[test]
+    fn only_the_episodes_wanted_are_named_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records();
+        let episodes = [episode("News", 7, 9), episode("News", 6, 9), episode("News", 5, 9)];
+        let wanted = |day| move |e: &Episode| e.date.is_some_and(|d| d.day >= day);
+        let mut sorted = records.sort_out(&episodes, dir.path(), Scheme::Title, wanted(7)).unwrap();
+        assert_eq!(sorted.waiting.len(), 1);
+        let record = &mut sorted.waiting[0].record;
+        assert_eq!(record.file_name, "News.mp3", "those not wanted take no names");
+        records.save(record, dir.path()).unwrap();
+        write(dir.path(), &[("News.mp3", "7")]);
+        assert_eq!(records.downloaded(&episodes, dir.path()).unwrap(), [true, false, false]);
+
+        // All wanted later: the one there is still known to be the newest.
+        let sorted = records.sort_out(&episodes, dir.path(), Scheme::Title, |_| true).unwrap();
+        assert_eq!(sorted.there, 1);
+        let days: Vec<u8> = sorted.waiting.iter().map(|w| w.episode.date.unwrap().day).collect();
+        assert_eq!(days, [5, 6]);
+        // One that is there but not wanted isn't counted.
+        let sorted = records.sort_out(&episodes, dir.path(), Scheme::Title, |e| e.date.unwrap().day == 5).unwrap();
+        assert_eq!((sorted.there, sorted.waiting.len()), (0, 1));
     }
 }

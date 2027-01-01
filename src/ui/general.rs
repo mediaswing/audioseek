@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use egui::Ui;
 
+use super::podcast_options::podcast_menu;
 use super::widgets::{RowButton, button_row, full_checkbox, heading, path_field, progress_bar, stable_scope};
 use super::{App, Tab, shortcuts};
-use crate::download::{self, Control, Estimate, Summary};
+use crate::download::{self, Choice, Control, Estimate, Order, Summary};
 use crate::i18n::t;
 use crate::library::Added;
 use crate::opml;
@@ -86,6 +87,8 @@ impl App {
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         self.general.folder_input = dir.display().to_string();
         self.settings.download_dir = dir.clone();
+        // Other episodes may be downloaded there.
+        self.list_episodes(true);
         let done = t!("folder-set", folder = dir.display().to_string());
         match self.save_settings() {
             Ok(()) => self.set_success(done),
@@ -119,6 +122,9 @@ impl App {
         if self.podcasts.is_empty() {
             return self.set_error(t!("downloads-no-opml"));
         }
+        if !self.save_typed_since() {
+            return;
+        }
         let ticked: Vec<_> = self.podcasts.iter().filter(|p| p.selected).cloned().collect();
         if ticked.is_empty() {
             return self.set_error(t!("downloads-none-ticked"));
@@ -140,16 +146,28 @@ impl App {
         if let Err(e) = std::fs::create_dir_all(&folder) {
             return self.set_error(t!("folder-not-made", folder = folder.display().to_string(), error = e.to_string()));
         }
+        let podcasts = ticked.len();
+        let orders = ticked.into_iter().map(|podcast| Order { podcast, choice: Choice::All }).collect();
+        if self.start_downloads(orders, folder) {
+            self.set_info(t!("downloads-reading-feeds", podcasts = podcasts));
+        }
+    }
+
+    /// Starts downloading `orders` into `folder`. Returns whether it could.
+    pub(super) fn start_downloads(&mut self, orders: Vec<Order>, folder: PathBuf) -> bool {
         let records = match self.library.records() {
             Ok(records) => records,
-            Err(e) => return self.set_error(worker::sentence(&e)),
+            Err(e) => {
+                self.set_error(worker::sentence(&e));
+                return false;
+            }
         };
         let control = Arc::new(Control::default());
         self.general.job = Some(control.clone());
         self.general.paused = false;
         self.general.progress = (0.0, String::new());
-        self.set_info(t!("downloads-reading-feeds", podcasts = ticked.len()));
-        download::start(&self.rep, control, records, ticked, folder, self.settings.naming);
+        download::start(&self.rep, control, records, orders, folder, self.settings.naming);
+        true
     }
 
     /// Every feed has been read: says what there is to download and how long
@@ -219,6 +237,8 @@ impl App {
             }
             return self.set_info(t!("nothing-downloaded"));
         }
+        // So that what was downloaded can't be ticked again.
+        self.list_episodes(true);
         let mut sentences = vec![summary.sentence()];
         let mut unrecorded = false;
         if let Some(path) = &self.output_log
@@ -342,16 +362,24 @@ impl App {
             return;
         }
         let mut changed = None;
+        let mut menu = None;
         stable_scope(ui, "podcast_checkboxes", |ui| {
             for podcast in &self.podcasts {
                 let mut selected = podcast.selected;
                 // Each keeps its identity, and so the focus, when others are removed.
                 let name = self.podcast_name(podcast);
-                if full_checkbox(ui, &format!("podcast {}", podcast.id), &mut selected, &name).changed() {
+                let checkbox = full_checkbox(ui, &format!("podcast {}", podcast.id), &mut selected, &name);
+                if checkbox.changed() {
                     changed = Some((podcast.id, selected));
+                }
+                if let Some(action) = podcast_menu(&checkbox) {
+                    menu = Some((podcast.id, action));
                 }
             }
         });
+        if let Some((id, action)) = menu {
+            self.podcast_menu_chosen(id, action);
+        }
         if let Some((id, selected)) = changed {
             match self.library.set_selected(id, selected) {
                 Ok(()) => {

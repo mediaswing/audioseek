@@ -132,6 +132,8 @@ estimate-time = À la vitesse actuelle de votre connexion, cela devrait prendre 
 estimate-time-unknown = La vitesse de votre connexion n’a pas pu être mesurée, la durée du téléchargement est donc inconnue.
 estimate-question = Voulez-vous commencer le téléchargement ?
 
+date = { $day }/{ $month }/{ $year }
+
 decimal-separator = ,
 size-gigabytes = { $size } Go
 size-megabytes = { $size } Mo
@@ -220,6 +222,42 @@ podcast-remove-question = Supprimer { $podcast } de vos podcasts ? Les épisode
 podcast-kept = { $podcast } est toujours dans vos podcasts.
 podcast-removed = { $podcast } a été supprimé. Les épisodes déjà téléchargés sont toujours dans son dossier.
 podcast-not-removed = { $podcast } n’a pas pu être supprimé : { $error }.
+podcasts-column-options = Options
+podcast-options = Options
+podcast-since = { $podcast } (à partir du { $date })
+menu-episodes = Choisir les épisodes à télécharger
+menu-since = Télécharger seulement à partir d’une date
+options-heading = Options de { $podcast }
+options-back = Retour à vos podcasts
+since-heading = Télécharger seulement à partir d’une date
+since-label = Tout télécharger ignore les épisodes publiés avant cette date. Saisissez le jour, le mois et l’année, par exemple 05/03/2024, et appuyez sur Entrée, ou laissez ce champ vide pour tous les épisodes.
+since-save = Enregistrer la date
+since-not-a-date = Ce n’est pas une date. Saisissez le jour, le mois et l’année, par exemple 05/03/2024.
+since-set = Tout télécharger ignorera les épisodes de { $podcast } publiés avant le { $date }.
+since-cleared = Tout télécharger téléchargera tous les épisodes de { $podcast }.
+episodes-heading = Choisir des épisodes
+episodes-loading = Lecture du flux pour lister les épisodes.
+episodes-none = Le flux ne contient aucun épisode.
+episodes-not-listed = Les épisodes n’ont pas pu être listés. { $reason }
+episodes-retry = Réessayer
+episodes-listed =
+    { $episodes ->
+        [one] { $episodes } épisode listé
+       *[other] { $episodes } épisodes listés
+    }, dont { $downloaded } déjà téléchargés.
+episodes-intro = Cochez les épisodes voulus, les plus récents en premier. Ils sont téléchargés une seule fois, quelle que soit la date ci-dessus et que le podcast soit coché ou non dans l’onglet Général.
+episodes-download = Télécharger les épisodes cochés
+episodes-tick-all = Tout cocher
+episodes-untick-all = Tout décocher
+episodes-ticked = { $ticked } sur { $episodes } cochés.
+episodes-none-ticked = Aucun épisode n’est coché. Cochez d’abord ceux à télécharger.
+episode-there = { $episode } : déjà téléchargé
+episode-untitled = Épisode sans titre
+episodes-more =
+    { $episodes ->
+        [one] Afficher { $episodes } épisode de plus
+       *[other] Afficher { $episodes } épisodes de plus
+    }
 
 ## The Settings tab
 

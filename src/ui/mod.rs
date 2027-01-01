@@ -14,6 +14,7 @@
 mod appearance;
 mod general;
 mod playback_tab;
+mod podcast_options;
 mod podcasts_tab;
 mod settings_tab;
 mod shortcuts;
@@ -299,6 +300,7 @@ impl App {
                 Msg::Downloaded(text) => log::info!("{text}"),
                 Msg::Failed(text) => log::warn!("{text}"),
                 Msg::Estimate(estimate) => self.confirm_download(&estimate),
+                Msg::Episodes(request, result) => self.episodes_listed(request, result),
                 Msg::Finished(summary) => self.downloads_finished(&summary),
                 Msg::Update(result, requested) => self.update_checked(result, requested),
             }

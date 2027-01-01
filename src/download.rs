@@ -2,10 +2,11 @@
 //! window keeps answering the keyboard and the screen reader. It reports back
 //! with [`Msg`]s.
 //!
-//! Every feed is read first. Then the start of an episode is downloaded for a
-//! few seconds to measure the connection, and the window is sent an
-//! [`Estimate`] of how long the downloads will take, which it asks the user
-//! about. Downloading starts only when the user says yes.
+//! Every feed is read first, apart from that of a podcast whose episodes were
+//! chosen one by one, which was read to list them. Then the start of an episode
+//! is downloaded for a few seconds to measure the connection, and the window is
+//! sent an [`Estimate`] of how long the downloads will take, which it asks the
+//! user about. Downloading starts only when the user says yes.
 //!
 //! Each podcast gets the folder named for it in [`crate::library`], and each
 //! episode a file named by [`crate::naming`]. An episode whose file is already
@@ -15,6 +16,7 @@
 //! that is stopped or fails never leaves a file that looks finished. Stopping
 //! deletes every `.part` file in the folders of the podcasts being downloaded.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,25 +133,49 @@ impl Control {
     }
 }
 
-/// Starts downloading everything in `podcasts` into `folder`, each into its
-/// own folder inside it, with files named by `scheme`.
+/// A podcast to download, and which of its episodes.
+pub struct Order {
+    pub podcast: Saved,
+    pub choice: Choice,
+}
+
+pub enum Choice {
+    /// Every episode, from the podcast's own date on if it has one.
+    All,
+    /// Those with these addresses, whatever their date, out of the episodes
+    /// its feed had when they were chosen.
+    Picked { episodes: Vec<feed::Episode>, urls: HashSet<String> },
+}
+
+impl Order {
+    fn wants(&self, episode: &feed::Episode) -> bool {
+        match &self.choice {
+            // One without a date may be new, so it isn't left out.
+            Choice::All => self.podcast.since.is_none_or(|since| episode.date.is_none_or(|date| date >= since)),
+            Choice::Picked { urls, .. } => urls.contains(&episode.url),
+        }
+    }
+}
+
+/// Starts downloading everything in `orders` into `folder`, each podcast into
+/// its own folder inside it, with files named by `scheme`.
 pub fn start(
     rep: &Reporter,
     control: Arc<Control>,
     records: Records,
-    podcasts: Vec<Saved>,
+    orders: Vec<Order>,
     folder: PathBuf,
     scheme: Scheme,
 ) {
     let rep = rep.clone();
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&rep, &control, &records, &podcasts, &folder, scheme)
+            run(&rep, &control, &records, &orders, &folder, scheme)
         }));
         let summary = result.unwrap_or_else(|_| {
             let mut summary = Summary { stopped: true, ..Summary::default() };
             failed(&rep, &mut summary, t!("failed-outright"));
-            remove_all_part_files(&podcasts, &folder);
+            remove_all_part_files(&orders, &folder);
             summary
         });
         log::info!("Finished: {summary:?}");
@@ -169,39 +195,49 @@ fn run(
     rep: &Reporter,
     control: &Control,
     records: &Records,
-    podcasts: &[Saved],
+    orders: &[Order],
     folder: &Path,
     scheme: Scheme,
 ) -> Summary {
     let mut summary = Summary::default();
     // Every feed is read first, so the window can say how long it will take.
     let mut jobs = Vec::new();
-    for (index, podcast) in podcasts.iter().enumerate() {
+    for (index, order) in orders.iter().enumerate() {
+        let podcast = &order.podcast;
         if control.should_stop() {
             summary.stopped = true;
             break;
         }
-        rep.send(Msg::Status(t!("reading-feed", podcast = podcast.title.as_str())));
-        rep.send(Msg::Progress(0.0, t!("progress-reading-feed", number = index + 1, total = podcasts.len())));
-        let feed = match read_feed(&podcast.feed_url, control) {
-            None => {
-                summary.stopped = true;
-                break;
-            }
-            Some(Ok(feed)) => feed,
-            Some(Err(e)) => {
-                log::warn!("Could not read the feed of {} ({}): {e:#}", podcast.title, podcast.feed_url);
-                summary.failed_feeds += 1;
-                failed(rep, &mut summary, t!("failed-feed", podcast = podcast.title.as_str(), reason = sentence(&e)));
-                continue;
+        let read;
+        let all = match &order.choice {
+            Choice::Picked { episodes, .. } => episodes,
+            Choice::All => {
+                rep.send(Msg::Status(t!("reading-feed", podcast = podcast.title.as_str())));
+                rep.send(Msg::Progress(0.0, t!("progress-reading-feed", number = index + 1, total = orders.len())));
+                match read_feed(&podcast.feed_url, control) {
+                    None => {
+                        summary.stopped = true;
+                        break;
+                    }
+                    Some(Ok(feed)) => read = feed.episodes,
+                    Some(Err(e)) => {
+                        log::warn!("Could not read the feed of {} ({}): {e:#}", podcast.title, podcast.feed_url);
+                        summary.failed_feeds += 1;
+                        let text = t!("failed-feed", podcast = podcast.title.as_str(), reason = sentence(&e));
+                        failed(rep, &mut summary, text);
+                        continue;
+                    }
+                }
+                &read
             }
         };
         let dir = folder.join(&podcast.folder);
-        let Sorted { waiting: episodes, there } = match records.sort_out(&feed.episodes, &dir, scheme) {
+        let sorted = records.sort_out(all, &dir, scheme, |episode| order.wants(episode));
+        let Sorted { waiting: episodes, there } = match sorted {
             Ok(sorted) => sorted,
             Err(e) => {
                 log::warn!("Could not tell what is downloaded in {}: {e:#}", dir.display());
-                summary.failed += feed.episodes.len();
+                summary.failed += all.iter().filter(|e| order.wants(e)).count();
                 failed(
                     rep,
                     &mut summary,
@@ -238,17 +274,17 @@ fn run(
     if summary.stopped {
         // The download that was stopped has removed its own; this takes any
         // left from before, such as when the app was closed mid-download.
-        remove_all_part_files(podcasts, folder);
+        remove_all_part_files(orders, folder);
     }
     let done = !summary.stopped && !summary.declined;
     rep.send(Msg::Progress(if done { 1.0 } else { 0.0 }, String::new()));
     summary
 }
 
-/// Deletes the unfinished downloads in the folder of each of `podcasts`.
-fn remove_all_part_files(podcasts: &[Saved], folder: &Path) {
-    for podcast in podcasts {
-        remove_part_files(&folder.join(&podcast.folder));
+/// Deletes the unfinished downloads in the folder of each podcast in `orders`.
+fn remove_all_part_files(orders: &[Order], folder: &Path) {
+    for order in orders {
+        remove_part_files(&folder.join(&order.podcast.folder));
     }
 }
 
@@ -749,6 +785,10 @@ mod tests {
     use super::*;
     use crate::feed::Episode;
 
+    fn everything(podcast: Saved) -> Order {
+        Order { podcast, choice: Choice::All }
+    }
+
     fn records() -> Records {
         crate::library::Library::in_memory().unwrap().records().unwrap()
     }
@@ -824,13 +864,14 @@ mod tests {
             feed_url: "https://example.com/feed.xml".into(),
             folder: "Show".into(),
             selected: true,
+            since: None,
         };
         let control = Control::default();
         control.request_stop();
         let (tx, _rx) = std::sync::mpsc::channel();
         let rep = Reporter::new(tx, egui::Context::default());
 
-        let summary = run(&rep, &control, &records(), &[podcast], dir.path(), Scheme::DateTime);
+        let summary = run(&rep, &control, &records(), &[everything(podcast)], dir.path(), Scheme::DateTime);
         assert!(summary.stopped);
         let left: Vec<_> = std::fs::read_dir(&show).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["05-03-24-08-00.mp3"], "finished episodes are kept");
@@ -877,15 +918,21 @@ mod tests {
         let show = dir.path().join("Show");
         std::fs::create_dir(&show).unwrap();
         std::fs::write(show.join("05-03-24-08-00.mp3.part"), b"x").unwrap();
-        let podcast =
-            Saved { id: 1, title: "Show".into(), feed_url: stalling_server(), folder: "Show".into(), selected: true };
+        let podcast = Saved {
+            id: 1,
+            title: "Show".into(),
+            feed_url: stalling_server(),
+            folder: "Show".into(),
+            selected: true,
+            since: None,
+        };
         let (tx, _rx) = std::sync::mpsc::channel();
         let control = Arc::new(Control::default());
         start(
             &Reporter::new(tx, egui::Context::default()),
             control.clone(),
             records(),
-            vec![podcast],
+            vec![everything(podcast)],
             dir.path().to_owned(),
             Scheme::DateTime,
         );
@@ -939,13 +986,16 @@ mod tests {
             feed_url: feed_with_a_stalling_episode(),
             folder: "Show".into(),
             selected: true,
+            since: None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let rep = Reporter::new(tx, egui::Context::default());
         let control = Arc::new(Control::default());
         let running = {
             let control = control.clone();
-            std::thread::spawn(move || run(&rep, &control, &records(), &[podcast], &folder, Scheme::DateTime))
+            std::thread::spawn(move || {
+                run(&rep, &control, &records(), &[everything(podcast)], &folder, Scheme::DateTime)
+            })
         };
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).expect("the speed is never measured") {

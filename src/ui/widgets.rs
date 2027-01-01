@@ -164,13 +164,15 @@ pub fn entered(ui: &Ui, field: &Response) -> bool {
 
 /// What [`path_field`] reports.
 pub struct PathField {
+    /// The box.
+    pub field: Response,
     /// Enter was pressed in the box, as [`entered`] tells.
     pub entered: bool,
     /// The button beside it was pressed.
     pub choose: bool,
 }
 
-/// A labelled box for a file or folder's path with its Choose button beside it
+/// A labelled box, for a file or folder's path or a date, with its button beside it
 /// on the same line. When there isn't room for both, as with very large text,
 /// the button goes underneath instead. Tab goes from the box to the button.
 pub fn path_field(
@@ -201,7 +203,7 @@ pub fn path_field(
                 ui.add_sized([ui.available_width(), CONTROL_HEIGHT], edit(value, salt, frame)).labelled_by(label.id);
             (field, full_button(ui, "choose", button, shortcut).clicked())
         };
-        PathField { entered: entered(ui, &field), choose }
+        PathField { entered: entered(ui, &field), choose, field }
     })
 }
 

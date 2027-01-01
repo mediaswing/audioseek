@@ -1,10 +1,12 @@
-//! The Podcasts tab: a table of the podcasts in the database, each with a link
-//! to remove it. Screen readers get it as a table, with a header row, so they
-//! can say which column and row they are in.
+//! The Podcasts tab: a table of the podcasts in the database, each with links
+//! to its options ([`super::podcast_options`]) and to remove it. Screen readers
+//! get it as a table, with a header row, so they can say which column and row
+//! they are in.
 
 use egui::accesskit::Role;
-use egui::{Align, Layout, Ui, UiBuilder};
+use egui::{Align, Layout, Sense, Ui, UiBuilder};
 
+use super::podcast_options::{Options, podcast_menu};
 use super::widgets::{CONTROL_HEIGHT, heading};
 use super::{App, Tab};
 use crate::i18n::t;
@@ -17,10 +19,17 @@ pub(super) struct PodcastsState {
     /// The podcast whose Remove link gets the focus next, after the one before
     /// it was removed.
     focus_remove: Option<i64>,
+    /// The podcast whose Options link gets the focus next, after its options
+    /// were closed.
+    pub(super) focus_options: Option<i64>,
+    /// The options shown in place of the table.
+    pub(super) options: Option<Options>,
+    /// How many times a feed has been read for the options.
+    pub(super) requests: u64,
 }
 
-/// The width of the Remove column.
-const REMOVE_WIDTH: f32 = 110.0;
+/// The width of the Options column, and of the Remove column.
+const LINK_WIDTH: f32 = 100.0;
 
 impl App {
     /// Reads the podcasts when the app starts. The first time, after a version
@@ -51,7 +60,7 @@ impl App {
     }
 
     /// Asks, then removes a podcast from the database. Its episodes stay.
-    fn remove_podcast(&mut self, id: i64) {
+    pub(super) fn remove_podcast(&mut self, id: i64) {
         let Some(index) = self.podcasts.iter().position(|p| p.id == id) else { return };
         let podcast = self.podcasts[index].clone();
         let question =
@@ -68,8 +77,8 @@ impl App {
         // The focus goes to the next podcast's link, or else the one before.
         let next = self.podcasts.get(index).or_else(|| index.checked_sub(1).and_then(|i| self.podcasts.get(i)));
         match next {
-            Some(next) => self.podcasts_tab.focus_remove = Some(next.id),
-            None => self.focus_wanted = Some(Tab::Podcasts.key()),
+            Some(next) if self.tab == Tab::Podcasts => self.podcasts_tab.focus_remove = Some(next.id),
+            _ => self.focus_wanted = Some(self.tab.key()),
         }
         self.set_success(t!("podcast-removed", podcast = podcast.title));
     }
@@ -86,6 +95,9 @@ impl App {
     }
 
     pub(super) fn show_podcasts(&mut self, ui: &mut Ui) {
+        if self.show_podcast_options(ui) {
+            return;
+        }
         heading(ui, &Tab::Podcasts.name(), 2);
         if self.podcasts.is_empty() {
             ui.label(t!("podcasts-none-general"));
@@ -93,6 +105,8 @@ impl App {
         }
         ui.label(t!("podcasts-count", podcasts = self.podcasts.len()));
         let mut remove = None;
+        let mut options = None;
+        let mut menu = None;
         let rows = self.podcasts.len();
         let names: Vec<String> = self.podcasts.iter().map(|p| self.podcast_name(p)).collect();
         scope(ui, "table", Layout::top_down(Align::Min), |ui| {
@@ -101,13 +115,16 @@ impl App {
                 node.set_role(Role::Table);
                 node.set_label(t!("podcasts-table"));
                 node.set_row_count(rows + 1);
-                node.set_column_count(2);
+                node.set_column_count(3);
             });
             row(ui, "header", 0, |ui, name_width| {
                 cell(ui, name_width, Role::ColumnHeader, 0, |ui| {
                     ui.strong(t!("podcasts-column-podcast"));
                 });
-                cell(ui, REMOVE_WIDTH, Role::ColumnHeader, 1, |ui| {
+                cell(ui, LINK_WIDTH, Role::ColumnHeader, 1, |ui| {
+                    ui.strong(t!("podcasts-column-options"));
+                });
+                cell(ui, LINK_WIDTH, Role::ColumnHeader, 2, |ui| {
                     ui.strong(t!("podcasts-column-remove"));
                 });
             });
@@ -115,9 +132,30 @@ impl App {
             for (index, (podcast, name)) in self.podcasts.iter().zip(&names).enumerate() {
                 row(ui, &format!("podcast {}", podcast.id), index + 1, |ui, name_width| {
                     cell(ui, name_width, Role::Cell, 0, |ui| {
-                        ui.add(egui::Label::new(name).wrap());
+                        let text = match podcast.since {
+                            Some(date) => t!("podcast-since", podcast = name.as_str(), date = date.in_words()),
+                            None => name.clone(),
+                        };
+                        // Not reached with Tab, as the links do all that the menu does.
+                        let label = ui.add(egui::Label::new(text).wrap().sense(Sense::CLICK));
+                        if let Some(action) = podcast_menu(&label) {
+                            menu = Some((podcast.id, action));
+                        }
                     });
-                    cell(ui, REMOVE_WIDTH, Role::Cell, 1, |ui| {
+                    cell(ui, LINK_WIDTH, Role::Cell, 1, |ui| {
+                        let link = ui.link(t!("podcast-options"));
+                        let name = t!("options-heading", podcast = name.as_str());
+                        ui.ctx().accesskit_node_builder(link.id, |node| node.set_label(name.clone()));
+                        if self.podcasts_tab.focus_options == Some(podcast.id) {
+                            self.podcasts_tab.focus_options = None;
+                            link.request_focus();
+                            link.scroll_to_me(Some(Align::Center));
+                        }
+                        if link.on_hover_text(name).clicked() {
+                            options = Some(podcast.id);
+                        }
+                    });
+                    cell(ui, LINK_WIDTH, Role::Cell, 2, |ui| {
                         let link = ui.link(t!("podcast-remove"));
                         let name = t!("podcast-remove-name", podcast = name.as_str());
                         ui.ctx().accesskit_node_builder(link.id, |node| node.set_label(name.clone()));
@@ -134,6 +172,12 @@ impl App {
         });
         if let Some(id) = remove {
             self.remove_podcast(id);
+        }
+        if let Some(id) = options {
+            self.open_podcast_options(id);
+        }
+        if let Some((id, action)) = menu {
+            self.podcast_menu_chosen(id, action);
         }
     }
 }
@@ -161,7 +205,7 @@ fn row(ui: &mut Ui, salt: &str, index: usize, add: impl FnOnce(&mut Ui, f32)) {
             node.set_row_index(index);
         });
         ui.set_min_height(CONTROL_HEIGHT);
-        let name_width = (ui.available_width() - REMOVE_WIDTH - ui.spacing().item_spacing.x).max(100.0);
+        let name_width = (ui.available_width() - 2.0 * (LINK_WIDTH + ui.spacing().item_spacing.x)).max(100.0);
         add(ui, name_width);
     });
 }

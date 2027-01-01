@@ -143,6 +143,10 @@ estimate-time = At the speed your connection has now, this is likely to take { $
 estimate-time-unknown = The speed of your connection couldn't be measured, so how long it will take isn't known.
 estimate-question = Do you want to start downloading?
 
+# A date. $day and $month have two digits and $year four. Dates typed in are read in
+# the order day, month, year.
+date = { $day }/{ $month }/{ $year }
+
 # Between a number's units and tenths, as in 2.3 GB.
 decimal-separator = { "." }
 size-gigabytes = { $size } GB
@@ -236,6 +240,47 @@ podcast-remove-question = Remove { $podcast } from your podcasts? Episodes alrea
 podcast-kept = { $podcast } is still in your podcasts.
 podcast-removed = Removed { $podcast }. Episodes already downloaded are still in its folder.
 podcast-not-removed = { $podcast } could not be removed: { $error }.
+podcasts-column-options = Options
+podcast-options = Options
+podcast-since = { $podcast } (from { $date })
+# The menu that right-clicking a podcast's name brings up, along with podcast-remove.
+menu-episodes = Choose episodes to download
+menu-since = Only download from a date
+# A podcast's options, and what screen readers call the link podcast-options.
+options-heading = Options for { $podcast }
+options-back = Back to your podcasts
+since-heading = Only Download from a Date
+# It calls the button download-all by name.
+since-label = Download All leaves out episodes published before this date. Type the day, month and year, such as 05/03/2024, and press Enter, or leave it empty for every episode.
+since-save = Save the date
+since-not-a-date = That isn't a date. Type the day, month and year, such as 05/03/2024.
+since-set = Download All will leave out episodes of { $podcast } published before { $date }.
+since-cleared = Download All will download every episode of { $podcast }.
+episodes-heading = Choose Episodes
+episodes-loading = Reading the feed to list the episodes.
+episodes-none = The feed has no episodes.
+# $reason is a whole sentence.
+episodes-not-listed = The episodes could not be listed. { $reason }
+episodes-retry = Try again
+episodes-listed =
+    { $episodes ->
+        [one] { $episodes } episode
+       *[other] { $episodes } episodes
+    } listed, { $downloaded } already downloaded.
+episodes-intro = Tick the episodes you want, newest first. They are downloaded once, whatever the date above, and whether or not the podcast is ticked on the General tab.
+episodes-download = Download ticked episodes
+episodes-tick-all = Tick all
+episodes-untick-all = Untick all
+episodes-ticked = { $ticked } of { $episodes } ticked.
+episodes-none-ticked = No episodes are ticked. Tick the ones to download first.
+# $episode is an episode's title and date.
+episode-there = { $episode }: already downloaded
+episode-untitled = Untitled episode
+episodes-more =
+    { $episodes ->
+        [one] Show { $episodes } more episode
+       *[other] Show { $episodes } more episodes
+    }
 
 ## The Settings tab
 

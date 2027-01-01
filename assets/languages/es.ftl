@@ -132,6 +132,8 @@ estimate-time = A la velocidad actual de su conexión, es probable que tarde { $
 estimate-time-unknown = No se ha podido medir la velocidad de su conexión, así que no se sabe cuánto tardará.
 estimate-question = ¿Quiere empezar la descarga?
 
+date = { $day }/{ $month }/{ $year }
+
 decimal-separator = ,
 size-gigabytes = { $size } GB
 size-megabytes = { $size } MB
@@ -220,6 +222,42 @@ podcast-remove-question = ¿Quitar { $podcast } de sus pódcasts? Los episodios 
 podcast-kept = { $podcast } sigue en sus pódcasts.
 podcast-removed = Se ha quitado { $podcast }. Los episodios ya descargados siguen en su carpeta.
 podcast-not-removed = No se ha podido quitar { $podcast }: { $error }.
+podcasts-column-options = Opciones
+podcast-options = Opciones
+podcast-since = { $podcast } (desde el { $date })
+menu-episodes = Elegir episodios para descargar
+menu-since = Descargar solo desde una fecha
+options-heading = Opciones de { $podcast }
+options-back = Volver a sus pódcasts
+since-heading = Descargar solo desde una fecha
+since-label = Descargar todo omite los episodios publicados antes de esta fecha. Escriba el día, el mes y el año, como 05/03/2024, y pulse Intro, o deje el cuadro vacío para todos los episodios.
+since-save = Guardar la fecha
+since-not-a-date = Eso no es una fecha. Escriba el día, el mes y el año, como 05/03/2024.
+since-set = Descargar todo omitirá los episodios de { $podcast } publicados antes del { $date }.
+since-cleared = Descargar todo descargará todos los episodios de { $podcast }.
+episodes-heading = Elegir episodios
+episodes-loading = Leyendo el canal para mostrar los episodios.
+episodes-none = El canal no tiene episodios.
+episodes-not-listed = No se han podido mostrar los episodios. { $reason }
+episodes-retry = Intentar de nuevo
+episodes-listed =
+    { $episodes ->
+        [one] { $episodes } episodio
+       *[other] { $episodes } episodios
+    } en la lista, { $downloaded } ya descargados.
+episodes-intro = Marque los episodios que quiera; los más recientes aparecen primero. Se descargan una sola vez, sea cual sea la fecha de arriba y esté o no marcado el pódcast en la pestaña General.
+episodes-download = Descargar episodios marcados
+episodes-tick-all = Marcar todos
+episodes-untick-all = Desmarcar todos
+episodes-ticked = { $ticked } de { $episodes } marcados.
+episodes-none-ticked = No hay ningún episodio marcado. Marque primero los que quiera descargar.
+episode-there = { $episode }: ya descargado
+episode-untitled = Episodio sin título
+episodes-more =
+    { $episodes ->
+        [one] Mostrar { $episodes } episodio más
+       *[other] Mostrar { $episodes } episodios más
+    }
 
 ## The Settings tab
 

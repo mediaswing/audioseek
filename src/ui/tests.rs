@@ -1,6 +1,7 @@
 //! Drives the whole window the way a keyboard and screen reader user would:
 //! pressing keys, then looking at the accessibility tree AccessKit gives to
-//! screen readers. Nothing here uses the pointer.
+//! screen readers. Only the right-click menu is opened with the pointer, as all
+//! it does can be done from the keyboard elsewhere.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -755,9 +756,9 @@ fn the_podcasts_tab_has_a_table_and_removes_a_podcast_after_asking() {
         .query_all_by(|n| n.role() == Role::ColumnHeader)
         .map(|n| n.query_by_role(Role::Label).and_then(|l| l.value()).unwrap_or_default())
         .collect();
-    assert_eq!(headers, ["Podcast", "Remove"]);
+    assert_eq!(headers, ["Podcast", "Options", "Remove"]);
     let cells: Vec<_> = rows[2].query_all_by(|n| n.role() == Role::Cell).collect();
-    assert_eq!(cells.len(), 2);
+    assert_eq!(cells.len(), 3);
     cells[0].get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some("Beta"));
     rows[2].get_by(|n| n.role() == Role::Link && n.label().as_deref() == Some("Remove Beta"));
 
@@ -1051,7 +1052,9 @@ fn two_episodes() -> [crate::feed::Episode; 2] {
 /// Records and makes the file of each episode, as downloading them does.
 fn download_into(show: &Path, library: &Library) {
     let records = library.records().unwrap();
-    for mut waiting in records.sort_out(&two_episodes(), show, crate::naming::Scheme::DateTime).unwrap().waiting {
+    for mut waiting in
+        records.sort_out(&two_episodes(), show, crate::naming::Scheme::DateTime, |_| true).unwrap().waiting
+    {
         records.save(&mut waiting.record, show).unwrap();
         std::fs::write(show.join(&waiting.record.file_name), b"x").unwrap();
     }
@@ -1077,7 +1080,7 @@ fn an_episode_renamed_by_download_all_carries_on() {
 
     let rename = |scheme| {
         let records = Library::open(&database).unwrap().records().unwrap();
-        records.sort_out(&two_episodes(), &show, scheme).unwrap();
+        records.sort_out(&two_episodes(), &show, scheme, |_| true).unwrap();
     };
     rename(crate::naming::Scheme::Title);
     press(&mut h, "Forward 30 seconds");
@@ -1193,4 +1196,304 @@ fn yes_and_no_are_in_the_apps_language() {
     let (buttons, yes) = yes_or_no();
     assert!(matches!(buttons, rfd::MessageButtons::OkCancelCustom(yes, no) if yes == "Ja" && no == "Nein"));
     assert_eq!(yes, rfd::MessageDialogResult::Custom("Ja".to_owned()));
+}
+
+/// A window whose one podcast, Show, has three episodes on a server, and the
+/// folder they are downloaded into.
+fn window_with_three_episodes(dir: &Path) -> (Window, Script, PathBuf) {
+    let item = |day: u8| {
+        format!(
+            r#"<item><title>Day {day}</title><pubDate>{day} Mar 2024 08:00:00 GMT</pubDate>
+<enclosure url="/{day}.mp3" type="audio/mpeg"/></item>"#
+        )
+    };
+    let feed = format!("<rss><channel><title>Show</title>{}{}{}</channel></rss>", item(7), item(6), item(5));
+    let address = serve(|_| {
+        vec![
+            ("/feed.xml", "application/rss+xml", feed.into_bytes()),
+            ("/5.mp3", "audio/mpeg", b"five".to_vec()),
+            ("/6.mp3", "audio/mpeg", b"six".to_vec()),
+            ("/7.mp3", "audio/mpeg", b"seven".to_vec()),
+        ]
+    });
+    let opml = write_opml(dir, &[("Show", format!("{address}/feed.xml"))]);
+    let (mut h, script) = window();
+    script.files.borrow_mut().push_back(opml);
+    shortcut(&mut h, Modifiers::COMMAND, Key::O);
+    let out = dir.join("out");
+    h.state_mut().as_mut().unwrap().set_folder(out.clone());
+    (h, script, out.join("Show"))
+}
+
+fn wait_until(h: &mut Window, what: &str, done: impl Fn(&Window) -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(h) {
+        assert!(Instant::now() < end, "{what} never happened");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn chosen_episodes_are_downloaded_from_a_podcasts_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, script, show) = window_with_three_episodes(dir.path());
+    // Neither the podcast being unticked nor its date matters to episodes chosen.
+    tab_to(&mut h, "Show");
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    press(&mut h, "Options for Show");
+    assert_eq!(focused_label(&h), "Back to your podcasts");
+    wait_until(&mut h, "listing the episodes", |h| status(h) == "3 episodes listed, 0 already downloaded.");
+
+    press(&mut h, "Download ticked episodes");
+    assert_eq!(status(&h), "No episodes are ticked. Tick the ones to download first.");
+    tab_to(&mut h, "Day 6 (06/03/2024)");
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert!(ticked(&h, "Day 6 (06/03/2024)") && !ticked(&h, "Day 7 (07/03/2024)"));
+    assert!(shows(&h, "1 of 3 ticked."));
+    script.answers.borrow_mut().push_back(true);
+    press(&mut h, "Download ticked episodes");
+    wait_until_finished(&mut h);
+    assert_eq!(status(&h), "Finished. Downloaded 1 episode, 0 already downloaded.");
+    assert_eq!(files_in(&show), ["06-03-24-08-00.mp3"]);
+
+    // The list is brought up to date, without talking over how it went.
+    wait_until(&mut h, "updating the list", |h| shows(h, "Day 6 (06/03/2024): already downloaded"));
+    assert_eq!(status(&h), "Finished. Downloaded 1 episode, 0 already downloaded.");
+    press(&mut h, "Tick all");
+    assert!(shows(&h, "2 of 3 ticked."));
+    press(&mut h, "Untick all");
+    assert!(shows(&h, "0 of 3 ticked."));
+    press(&mut h, "Back to your podcasts");
+    assert_eq!(focused_label(&h), "Options for Show", "the focus goes back to the link");
+}
+
+#[test]
+fn download_all_leaves_out_episodes_before_a_podcasts_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, script, show) = window_with_three_episodes(dir.path());
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    press(&mut h, "Options for Show");
+    let date = |h: &Window| app(h).podcasts[0].since.map(crate::feed::PubDate::iso);
+    let label = t!("since-label");
+    let type_date = |h: &mut Window, text: &str| {
+        tab_to(h, &label);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        if !text.is_empty() {
+            h.event(egui::Event::Text(text.to_owned()));
+        }
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+    };
+    type_date(&mut h, "last week");
+    assert_eq!(status(&h), "That isn't a date. Type the day, month and year, such as 05/03/2024.");
+    assert_eq!(date(&h), None);
+    // The day itself is included.
+    type_date(&mut h, "6/3/24");
+    assert_eq!(status(&h), "Download All will leave out episodes of Show published before 06/03/2024.");
+    assert_eq!(app(&h).library.podcasts().unwrap()[0].since, app(&h).podcasts[0].since, "it is saved");
+    press(&mut h, "Back to your podcasts");
+    assert!(shows(&h, "Show (from 06/03/2024)"));
+
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(status(&h), "Finished. Downloaded 2 episodes, 0 already downloaded.");
+    assert_eq!(files_in(&show), ["06-03-24-08-00.mp3", "07-03-24-08-00.mp3"]);
+
+    // Cleared, the rest are downloaded.
+    press(&mut h, "Options for Show");
+    type_date(&mut h, "");
+    assert_eq!(status(&h), "Download All will download every episode of Show.");
+    assert_eq!(date(&h), None);
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(status(&h), "Finished. Downloaded 1 episode, 2 already downloaded.");
+}
+
+#[test]
+fn right_clicking_a_podcasts_name_opens_a_menu_on_both_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, script, _) = window_with_three_episodes(dir.path());
+    h.get_by(|n| n.role() == Role::CheckBox && n.label().as_deref() == Some("Show")).click_secondary();
+    h.run_steps(3);
+    assert!(ticked(&h, "Show"), "a right-click doesn't untick it");
+    h.get_by_label("Only download from a date").click();
+    h.run_steps(4);
+    assert_eq!(app(&h).tab, Tab::Podcasts);
+    assert_eq!(focused_label(&h), t!("since-label"));
+    press(&mut h, "Back to your podcasts");
+
+    let name = |h: &mut Window| {
+        h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some("Show")).click_secondary();
+        h.run_steps(3);
+    };
+    name(&mut h);
+    h.get_by_label("Choose episodes to download").click();
+    h.run_steps(4);
+    assert_eq!(focused_label(&h), "Back to your podcasts");
+    press(&mut h, "Back to your podcasts");
+    name(&mut h);
+    script.answers.borrow_mut().push_back(true);
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Remove")).click();
+    h.run_steps(4);
+    assert!(app(&h).podcasts.is_empty());
+}
+
+/// Opens the options of a podcast whose feed can't be read,
+/// then lists `count` episodes, as if it had been read.
+fn window_listing(count: usize) -> Window {
+    let mut library = Library::in_memory().unwrap();
+    library.add(&[crate::opml::Podcast { title: "Show".into(), feed_url: "ftp://e.com/feed".into() }]).unwrap();
+    let (mut h, _) = window_with(Store::in_memory(), library);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    press(&mut h, "Options for Show");
+    wait_until(&mut h, "failing to read the feed", |h| app(h).status.error);
+    assert_eq!(status(&h), "The episodes could not be listed. The feed's address isn't a web address.");
+    h.get_by_label("Try again");
+    if count > 0 {
+        let app = h.state_mut().as_mut().unwrap();
+        app.list_episodes(false);
+        let episode = |i: usize| crate::feed::Episode {
+            title: format!("Episode {i}"),
+            url: format!("https://e.com/{i}.mp3"),
+            ..two_episodes()[0].clone()
+        };
+        let listing =
+            crate::worker::Listing { episodes: (0..count).map(episode).collect(), downloaded: vec![false; count] };
+        app.episodes_listed(app.podcasts_tab.requests, Ok(listing));
+        h.run_steps(3);
+    }
+    h
+}
+
+#[test]
+fn a_long_list_of_episodes_is_shown_a_hundred_at_a_time() {
+    let mut h = window_listing(230);
+    let checkboxes = |h: &Window| h.query_all_by(|n| n.role() == Role::CheckBox).count();
+    assert_eq!(checkboxes(&h), 100);
+    for (button, shown, first) in
+        [("Show 100 more episodes", 200, "Episode 100"), ("Show 30 more episodes", 230, "Episode 200")]
+    {
+        h.get_by_label(button).focus();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(checkboxes(&h), shown);
+        assert_eq!(focused_label(&h), format!("{first} (05/03/2024)"), "the focus goes to the first of them");
+    }
+}
+
+#[test]
+fn a_podcasts_options_fit_across_the_window_in_every_language() {
+    let mut h = window_listing(120);
+    let mut too_wide = Vec::new();
+    for width in [1000.0, 560.0] {
+        h.set_size(egui::vec2(width, 1200.0));
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::set_language(Some(language));
+            for options in [true, false] {
+                let app = h.state_mut().as_mut().unwrap();
+                let open = if options { None } else { app.podcasts_tab.options.take() };
+                h.run_steps(4);
+                let controls = [Role::Button, Role::CheckBox, Role::Link, Role::TextInput];
+                for control in h.query_all_by(|n| controls.contains(&n.role())) {
+                    let right = control.rect().max.x;
+                    if right > width {
+                        let name = control.accesskit_node().label().unwrap_or_default();
+                        too_wide.push(format!("{language:?}, {width} wide: {name} ends at {right}"));
+                    }
+                }
+                if open.is_some() {
+                    h.state_mut().as_mut().unwrap().podcasts_tab.options = open;
+                }
+            }
+        }
+    }
+    assert!(too_wide.is_empty(), "{}", too_wide.join("\n"));
+}
+
+/// A reply listing the two episodes of [`two_episodes`], the first without a
+/// title or date.
+fn two_listed(downloaded: [bool; 2]) -> Result<crate::worker::Listing, String> {
+    let mut episodes = two_episodes().to_vec();
+    episodes[0].title.clear();
+    episodes[0].date = None;
+    Ok(crate::worker::Listing { episodes, downloaded: downloaded.to_vec() })
+}
+
+#[test]
+fn a_late_reply_doesnt_replace_a_newer_list_of_episodes() {
+    let mut h = window_listing(0);
+    let app = h.state_mut().as_mut().unwrap();
+    app.list_episodes(false);
+    let old = app.podcasts_tab.requests;
+    app.set_info("Finished.");
+    app.list_episodes(true);
+    app.episodes_listed(old, two_listed([false, false]));
+    app.episodes_listed(old + 1, two_listed([false, true]));
+    app.episodes_listed(old, two_listed([false, false]));
+    h.run_steps(3);
+    assert!(shows(&h, "New (06/03/2024): already downloaded"));
+    assert!(!ticked(&h, "Untitled episode"), "it has a name, and isn't ticked");
+    assert_eq!(status(&h), "Finished.", "bringing the list up to date isn't announced");
+}
+
+#[test]
+fn a_list_that_cant_be_brought_up_to_date_leaves_the_status_alone() {
+    let mut h = window_listing(0);
+    let app = h.state_mut().as_mut().unwrap();
+    app.set_info("Finished.");
+    app.list_episodes(true);
+    wait_until(&mut h, "failing again", |h| h.query_by_label("Try again").is_some());
+    assert_eq!(status(&h), "Finished.");
+}
+
+#[test]
+fn the_focus_moves_on_when_its_episode_has_been_downloaded() {
+    let mut h = window_listing(0);
+    let list = |h: &mut Window, downloaded| {
+        let app = h.state_mut().as_mut().unwrap();
+        app.list_episodes(true);
+        app.episodes_listed(app.podcasts_tab.requests, two_listed(downloaded));
+        h.run_steps(4);
+    };
+    list(&mut h, [false, false]);
+    tab_to(&mut h, "New (06/03/2024)");
+    list(&mut h, [false, true]);
+    assert_eq!(focused_label(&h), "Untitled episode");
+    list(&mut h, [true, true]);
+    assert_eq!(focused_label(&h), "Back to your podcasts", "none are left to tick");
+}
+
+#[test]
+fn download_all_uses_a_date_typed_without_pressing_enter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, script, show) = window_with_three_episodes(dir.path());
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
+    press(&mut h, "Options for Show");
+    tab_to(&mut h, &t!("since-label"));
+    h.event(egui::Event::Text("soon".to_owned()));
+    h.run_steps(2);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Num1);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    assert!(app(&h).general.job.is_none());
+    assert_eq!(status(&h), "That isn't a date. Type the day, month and year, such as 05/03/2024.");
+    assert_eq!(focused_label(&h), t!("since-label"));
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("7/3/2024".to_owned()));
+    h.run_steps(2);
+    script.answers.borrow_mut().push_back(true);
+    shortcut(&mut h, Modifiers::COMMAND, Key::D);
+    wait_until_finished(&mut h);
+    assert_eq!(files_in(&show), ["07-03-24-08-00.mp3"]);
 }

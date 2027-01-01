@@ -134,6 +134,8 @@ estimate-time = Bei der jetzigen Geschwindigkeit Ihrer Verbindung dauert das vor
 estimate-time-unknown = Die Geschwindigkeit Ihrer Verbindung konnte nicht gemessen werden, daher ist die Dauer nicht bekannt.
 estimate-question = Möchten Sie mit dem Herunterladen beginnen?
 
+date = { $day }.{ $month }.{ $year }
+
 decimal-separator = ,
 size-gigabytes = { $size } GB
 size-megabytes = { $size } MB
@@ -222,6 +224,42 @@ podcast-remove-question = { $podcast } aus Ihren Podcasts entfernen? Bereits her
 podcast-kept = { $podcast } ist weiterhin in Ihren Podcasts.
 podcast-removed = { $podcast } wurde entfernt. Bereits heruntergeladene Folgen sind weiterhin im zugehörigen Ordner.
 podcast-not-removed = { $podcast } konnte nicht entfernt werden: { $error }.
+podcasts-column-options = Optionen
+podcast-options = Optionen
+podcast-since = { $podcast } (ab { $date })
+menu-episodes = Folgen zum Herunterladen auswählen
+menu-since = Erst ab einem Datum herunterladen
+options-heading = Optionen für { $podcast }
+options-back = Zurück zu Ihren Podcasts
+since-heading = Erst ab einem Datum herunterladen
+since-label = „Alle herunterladen“ lässt Folgen aus, die vor diesem Datum erschienen sind. Geben Sie Tag, Monat und Jahr ein, etwa 05.03.2024, und drücken Sie die Eingabetaste, oder lassen Sie das Feld für alle Folgen leer.
+since-save = Datum speichern
+since-not-a-date = Das ist kein Datum. Geben Sie Tag, Monat und Jahr ein, etwa 05.03.2024.
+since-set = „Alle herunterladen“ lässt Folgen von { $podcast } aus, die vor dem { $date } erschienen sind.
+since-cleared = „Alle herunterladen“ lädt alle Folgen von { $podcast } herunter.
+episodes-heading = Folgen auswählen
+episodes-loading = Der Feed wird gelesen, um die Folgen aufzulisten.
+episodes-none = Der Feed enthält keine Folgen.
+episodes-not-listed = Die Folgen konnten nicht aufgelistet werden. { $reason }
+episodes-retry = Erneut versuchen
+episodes-listed =
+    { $episodes ->
+        [one] { $episodes } Folge
+       *[other] { $episodes } Folgen
+    } aufgelistet, { $downloaded } bereits heruntergeladen.
+episodes-intro = Wählen Sie die gewünschten Folgen aus, die neuesten stehen oben. Sie werden einmalig heruntergeladen, unabhängig vom Datum oben und davon, ob der Podcast auf der Registerkarte „Allgemein“ ausgewählt ist.
+episodes-download = Ausgewählte Folgen herunterladen
+episodes-tick-all = Alle auswählen
+episodes-untick-all = Alle abwählen
+episodes-ticked = { $ticked } von { $episodes } ausgewählt.
+episodes-none-ticked = Es sind keine Folgen ausgewählt. Wählen Sie zuerst aus, welche heruntergeladen werden sollen.
+episode-there = { $episode }: bereits heruntergeladen
+episode-untitled = Folge ohne Titel
+episodes-more =
+    { $episodes ->
+        [one] { $episodes } weitere Folge anzeigen
+       *[other] { $episodes } weitere Folgen anzeigen
+    }
 
 ## The Settings tab
 
