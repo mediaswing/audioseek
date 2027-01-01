@@ -27,6 +27,7 @@ notes.
 
 - A feed can no longer choose any ending for an episode's file, such as `.exe`.
   Only those of audio, video and documents are used.
+- Updated the `zbus` library, used on Ubuntu, to fix RUSTSEC-2026-0752.
 
 ## [1.3.0] - 2026-12-31
 
