@@ -10,7 +10,10 @@
 #     the WiX source for an .msi and builds it with the WiX Toolset. The job runs
 #     twice, on x64 and Arm runners, each building and testing an MSI natively.
 #
-# Before publishing, every download is scanned by VirusTotal, and the release
+# The macOS .pkg isn't built here. It is made on a Mac with
+# src/scripts/package-macos.sh and added to the release once it is published.
+#
+# Before publishing, every download built here is scanned by VirusTotal, and the release
 # notes end with a table of the results and links to the reports.
 #
 # Actions are pinned to full commit hashes, because tags can be moved, and this
@@ -309,7 +312,7 @@ jobs:
           {
             echo "### VirusTotal"
             echo
-            echo "Each download was scanned by VirusTotal when this release was built. The reports have the details, and VirusTotal keeps them up to date."
+            echo "The Windows and Ubuntu downloads were scanned by VirusTotal when this release was built. The macOS download is built separately and isn't scanned. The reports have the details, and VirusTotal keeps them up to date."
             echo
             echo "| Download | Flagged by | Report |"
             echo "| --- | --- | --- |"

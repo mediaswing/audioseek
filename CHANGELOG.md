@@ -9,6 +9,12 @@ notes.
 
 ## [Unreleased]
 
+## [1.3.2] - 2027-01-01
+
+### Added
+
+- A download for Macs with Apple Silicon, running macOS 11 or later.
+
 ### Fixed
 
 - Episodes are no longer all downloaded again when a podcast's feed starts giving

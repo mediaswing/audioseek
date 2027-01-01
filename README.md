@@ -108,8 +108,11 @@ Download the installer for your computer from the
   installed with `sudo apt install ./audioseek-<version>-ubuntu-amd64.deb`.
 - **Windows** (x64 or Arm): `audioseek-<version>-windows-x86_64.msi` or `-aarch64.msi`.
   It isn't code signed, so SmartScreen may ask you to confirm.
-
-There is no macOS download; on a Mac, build the installer yourself, as below.
+- **macOS** (11 or later, on Apple Silicon): `audioseek-<version>-macos-aarch64.pkg`.
+  It isn't signed with a paid certificate, so macOS refuses to open it at first. Try
+  to open it once, then go to **System Settings**, **Privacy & Security**, choose
+  **Open Anyway** beside the message about it, and follow the installer's steps.
+  There is no download for Intel Macs.
 
 The app is called Podcast Downloader. Its program is `audioseek`.
 
@@ -159,7 +162,9 @@ The app builds its own installers from the release build:
 Pushing a tag such as `v1.0.0`, matching the version in `Cargo.toml`, runs
 `.github/workflows/release.yml`, which builds, tests and scans the four
 Ubuntu and Windows installers and publishes them as a GitHub release, with
-notes from `CHANGELOG.md`.
+notes from `CHANGELOG.md`. The macOS .pkg is made on a Mac with Apple Silicon by
+`src/scripts/package-macos.sh`, with the tag checked out, which says how to add
+it to the release. It is ad hoc signed, not notarised.
 
 Settings are kept in `settings.json`, your podcasts and the record of which
 file holds each episode in `podcasts.db` (an SQLite database), the debug log in `audioseek.log`, and the download record in

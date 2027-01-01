@@ -1,6 +1,6 @@
 [package]
 name = "audioseek"
-version = "1.3.0"
+version = "1.3.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Podcast Downloader: an accessible tool that downloads every episode of the podcasts in an OPML file"
