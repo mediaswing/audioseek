@@ -203,6 +203,9 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
     let mut depth = 0usize;
     // How deep the channel's or feed's own title is, so an image's title isn't taken for it.
     let mut channel_depth = None;
+    // How deep the episode is. Only what is directly inside it is about it: an
+    // image, or the feed an Atom entry came from, has a title of its own.
+    let mut item_depth = 0;
     // Some feeds list the same file twice; it is only downloaded once.
     let mut seen_urls = std::collections::HashSet::new();
 
@@ -220,12 +223,16 @@ pub fn parse(xml: &str) -> anyhow::Result<Feed> {
                         seen_feed = true;
                         channel_depth = Some(depth);
                     }
-                    "item" | "entry" => draft = Some(Draft::default()),
+                    "item" | "entry" => {
+                        draft = Some(Draft::default());
+                        item_depth = depth;
+                    }
                     _ => {}
                 }
                 // <itunes:title> and other prefixed titles aren't the title.
                 let plain = !e.name().as_ref().contains(':');
                 let wanted = match (&draft, name) {
+                    (Some(_), _) if item_depth + 1 != depth => None,
                     (Some(_), "title") if plain => Some(Field::Title),
                     (Some(_), "guid" | "id") if plain => Some(Field::Guid),
                     (Some(_), "pubDate" | "published" | "issued") => Some(Field::Date(0)),
@@ -621,6 +628,23 @@ mod tests {
         assert_eq!(feed.episodes.len(), 1);
         assert_eq!(feed.episodes[0].url, "https://example.com/first.ogg");
         assert_eq!(feed.episodes[0].date, Some(PubDate { seconds: 28800, ..date(2024, 6, 1) }), "published wins");
+    }
+
+    #[test]
+    fn what_is_inside_an_episodes_image_or_source_isnt_about_it() {
+        let rss = r#"<rss><channel><title>S</title><item><title>Real</title><image><title>Image</title></image>
+<media:group><media:content url="https://e.com/a.mp3" type="audio/mpeg"/></media:group></item></channel></rss>"#;
+        let feed = parse(rss).unwrap();
+        assert_eq!(feed.episodes[0].title, "Real");
+        assert_eq!(feed.episodes[0].url, "https://e.com/a.mp3", "files are found at any depth");
+
+        let atom = r#"<feed><title>S</title><entry>
+<source><id>feed</id><title>Source</title><published>2020-01-01T00:00:00Z</published></source>
+<id>entry</id><title>Real</title><published>2024-03-05T08:00:00Z</published>
+<link rel="enclosure" href="https://e.com/a.mp3"/></entry></feed>"#;
+        let episode = &parse(atom).unwrap().episodes[0];
+        assert_eq!((episode.title.as_str(), episode.guid.as_deref()), ("Real", Some("entry")));
+        assert_eq!(episode.date.map(PubDate::iso).as_deref(), Some("2024-03-05"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ tab-playback = Wiedergabe
 ready = Bereit.
 something-went-wrong = Etwas ist schiefgegangen
 settings-unreadable = Ihre Einstellungen konnten nicht gelesen werden, daher gelten die Standardwerte: { $error }.
+settings-copied = Eine Kopie der beschädigten Datei wird in { $path } aufbewahrt.
 settings-unsaved = Ihre Einstellungen konnten nicht gespeichert werden, daher gilt diese Änderung beim nächsten Mal nicht mehr: { $error }.
 log-unstarted = Das Debug-Protokoll konnte nicht gestartet werden: { $error }.
 library-unopened = Ihre Podcast-Liste konnte nicht geöffnet werden, daher gehen Änderungen daran beim Schließen der App verloren: { $error }.

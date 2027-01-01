@@ -9,6 +9,21 @@ notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Settings that can't be read are copied to `settings.damaged.json` before they are
+  replaced, and the status bar says so.
+- An episode's title is no longer taken from an image, or another feed, named inside
+  it.
+- A finished download that can't be given its name no longer leaves a `.part` file
+  behind.
+
+### Security
+
+- The debug log and the download record no longer hold the whole addresses of feeds
+  and episodes, which for paid podcasts can have a private key in them. Only the site
+  is kept.
+
 ## [1.3.2] - 2027-01-01
 
 ### Added

@@ -190,7 +190,7 @@ fn run(
             }
             Some(Ok(feed)) => feed,
             Some(Err(e)) => {
-                log::warn!("Could not read the feed {}: {e:#}", podcast.feed_url);
+                log::warn!("Could not read the feed of {} ({}): {e:#}", podcast.title, podcast.feed_url);
                 summary.failed_feeds += 1;
                 failed(rep, &mut summary, t!("failed-feed", podcast = podcast.title.as_str(), reason = sentence(&e)));
                 continue;
@@ -328,7 +328,7 @@ fn download_all(rep: &Reporter, control: &Control, records: &Records, jobs: &[Jo
                     return;
                 }
                 Err(e) => {
-                    log::warn!("Could not download {}: {e:#}", episode.url);
+                    log::warn!("Could not download {} ({}): {e:#}", path.display(), episode.url);
                     summary.failed += 1;
                     let text = t!(
                         "failed-episode",
@@ -519,19 +519,16 @@ fn download(url: &str, path: &Path, control: &Control, progress: impl Fn(Option<
     };
     let made = partial.file.is_some();
     drop(partial);
-    match result {
-        Ok(true) => {
-            std::fs::rename(&part, path)
-                .with_context(|| t!("error-path-not-saved", path = path.display().to_string()))?;
-            Ok(true)
-        }
-        other => {
-            if made {
-                let _ = std::fs::remove_file(&part);
-            }
-            other
-        }
+    let result = match result {
+        Ok(true) => std::fs::rename(&part, path)
+            .map(|()| true)
+            .with_context(|| t!("error-path-not-saved", path = path.display().to_string())),
+        other => other,
+    };
+    if made && !matches!(result, Ok(true)) {
+        let _ = std::fs::remove_file(&part);
     }
+    result
 }
 
 /// What has been downloaded of an episode so far.
@@ -1076,6 +1073,28 @@ mod tests {
         let error = download(&address, &dir.path().join("x.mp3"), &Control::default(), |_| {}).unwrap_err();
         assert!(error.to_string().starts_with("the download was cut off"), "{error:#}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "the .part file is removed");
+    }
+
+    #[test]
+    fn a_download_that_cant_be_renamed_leaves_no_part_file() {
+        let address = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}/episode.mp3", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc");
+            });
+            address
+        };
+        let dir = tempfile::tempdir().unwrap();
+        // A folder that isn't empty is where the episode should go.
+        let path = dir.path().join("x.mp3");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), b"x").unwrap();
+        let error = download(&address, &path, &Control::default(), |_| {}).unwrap_err();
+        assert!(error.to_string().ends_with("x.mp3 could not be saved"), "{error:#}");
+        assert!(!dir.path().join("x.mp3.part").exists());
     }
 
     #[test]

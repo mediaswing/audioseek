@@ -814,6 +814,20 @@ fn unsaveable_store(dir: &Path) -> Store {
 }
 
 #[test]
+fn damaged_settings_are_copied_before_they_are_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{\"naming\": ").unwrap();
+    let (mut h, _) = window_with(Store::open(&path), Library::in_memory().unwrap());
+    let copy = dir.path().join("settings.damaged.json");
+    let said = status(&h);
+    assert!(said.ends_with(&format!("A copy of the damaged file is kept in {}.", copy.display())), "{said}");
+    h.state_mut().as_mut().unwrap().set_folder(dir.path().join("out"));
+    assert!(Store::open(&path).load().is_ok(), "replaced by the change");
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "{\"naming\": ");
+}
+
+#[test]
 fn settings_that_cant_be_saved_are_reported_with_the_change() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, script) = window_with(unsaveable_store(dir.path()), Library::in_memory().unwrap());

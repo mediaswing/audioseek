@@ -14,6 +14,7 @@ tab-playback = Lecture
 ready = Prêt.
 something-went-wrong = Un problème est survenu
 settings-unreadable = Vos paramètres n’ont pas pu être lus, les valeurs par défaut sont donc utilisées : { $error }.
+settings-copied = Une copie du fichier endommagé est conservée dans { $path }.
 settings-unsaved = Vos paramètres n’ont pas pu être enregistrés, ce choix ne sera donc pas conservé la prochaine fois : { $error }.
 log-unstarted = Le journal de débogage n’a pas pu être démarré : { $error }.
 library-unopened = Votre liste de podcasts n’a pas pu être ouverte, ses modifications ne seront donc pas conservées après la fermeture de l’application : { $error }.

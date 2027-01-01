@@ -14,6 +14,7 @@ tab-playback = Reproducción
 ready = Listo.
 something-went-wrong = Algo ha fallado
 settings-unreadable = No se han podido leer sus ajustes, así que se usan los predeterminados: { $error }.
+settings-copied = Se guarda una copia del archivo dañado en { $path }.
 settings-unsaved = No se han podido guardar sus ajustes, así que este cambio no se recordará la próxima vez: { $error }.
 log-unstarted = No se ha podido iniciar el registro de depuración: { $error }.
 library-unopened = No se ha podido abrir su lista de pódcasts, así que los cambios en ella se perderán al cerrar la aplicación: { $error }.

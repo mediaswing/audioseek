@@ -173,6 +173,10 @@ folder. Each run of Download All adds a line to the
 download record counting what was downloaded and what failed, followed by a
 line for each episode or feed that failed.
 
+If `settings.json` is damaged, it is copied to `settings.damaged.json` before it is
+replaced. Of web addresses, the debug log and the download record keep only the site,
+as the rest can have a private key in it.
+
 Podcast Downloader is under the MIT licence (`LICENSE`). The Ubuntu fonts are
 under the Ubuntu Font Licence (`assets/fonts/UFL.txt`). The sounds are CC0
 (`assets/sounds/CREDITS.txt`).

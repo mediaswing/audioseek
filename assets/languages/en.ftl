@@ -20,6 +20,7 @@ ready = Ready.
 something-went-wrong = Something went wrong
 # Problems when the app starts. $error is what went wrong, without a full stop.
 settings-unreadable = Your settings could not be read, so the defaults are in use: { $error }.
+settings-copied = A copy of the damaged file is kept in { $path }.
 settings-unsaved = Your settings could not be saved, so this won't be remembered next time: { $error }.
 log-unstarted = The debug log could not be started: { $error }.
 library-unopened = Your list of podcasts could not be opened, so changes to it won't be kept after the app closes: { $error }.

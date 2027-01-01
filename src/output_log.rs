@@ -35,7 +35,8 @@ fn entry(summary: &Summary, now: SystemTime) -> String {
     );
     text.push('\n');
     for failure in &summary.failures {
-        text.push_str(&format!("    {}\n", one_line(failure)));
+        // A podcast the OPML file gives no title is called by its feed's address.
+        text.push_str(&format!("    {}\n", crate::logging::shorten_addresses(&one_line(failure))));
     }
     text
 }

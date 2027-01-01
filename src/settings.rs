@@ -146,6 +146,20 @@ impl Store {
             .with_context(|| t!("error-path-not-written", path = path.display().to_string()))
     }
 
+    /// Copies a file that can't be understood to `settings.damaged.json` beside
+    /// it, as the next change saved will replace it. Returns the copy's path.
+    pub fn keep_damaged(&self) -> Option<PathBuf> {
+        let path = self.path.as_deref()?;
+        let copy = path.with_extension("damaged.json");
+        match std::fs::copy(path, &copy) {
+            Ok(_) => Some(copy),
+            Err(e) => {
+                log::warn!("Could not copy {} to {}: {e}", path.display(), copy.display());
+                None
+            }
+        }
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -184,6 +198,11 @@ mod tests {
         .unwrap();
         assert_eq!(Store::open(&path).load().unwrap(), Settings::default());
         std::fs::write(&path, "not json").unwrap();
-        assert!(Store::open(&path).load().is_err());
+        let store = Store::open(&path);
+        assert!(store.load().is_err());
+        let copy = store.keep_damaged().unwrap();
+        store.save(&Settings::default()).unwrap();
+        assert_eq!(copy, dir.path().join("settings.damaged.json"));
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "not json");
     }
 }

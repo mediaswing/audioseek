@@ -10,9 +10,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
-    /// Something asked for was done, such as a file saved or a wordlist
-    /// imported. Never after reading aloud or playing audio, which is already
-    /// sound enough.
+    /// Something asked for was done, such as an OPML file opened or a podcast
+    /// removed.
     Success,
     /// Something asked for couldn't be done.
     Failure,
@@ -79,7 +78,7 @@ fn play_now(sound: Sound) -> anyhow::Result<()> {
     device.log_on_drop(false);
     let player = rodio::Player::connect_new(device.mixer());
     player.append(decoder);
-    // Waits the way reading aloud does, so the device stays open until the end.
+    // Keeps the device open until the sound ends.
     while player.len() > 0 {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }

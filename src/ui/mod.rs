@@ -182,6 +182,9 @@ impl App {
         let settings = store.load().unwrap_or_else(|e| {
             log::warn!("Could not read the settings: {e:#}");
             problems.push(t!("settings-unreadable", error = format!("{e:#}")));
+            if let Some(copy) = store.keep_damaged() {
+                problems.push(t!("settings-copied", path = copy.display().to_string()));
+            }
             Settings::default()
         });
         i18n::set_language(settings.language);
