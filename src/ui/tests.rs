@@ -1278,6 +1278,7 @@ fn download_all_leaves_out_episodes_before_a_podcasts_date() {
     let (mut h, script, show) = window_with_three_episodes(dir.path());
     shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
     press(&mut h, "Options for Show");
+    wait_until(&mut h, "listing the episodes", |h| status(h) == "3 episodes listed, 0 already downloaded.");
     let date = |h: &Window| app(h).podcasts[0].since.map(crate::feed::PubDate::iso);
     let label = t!("since-label");
     let type_date = |h: &mut Window, text: &str| {
@@ -1310,6 +1311,7 @@ fn download_all_leaves_out_episodes_before_a_podcasts_date() {
 
     // Cleared, the rest are downloaded.
     press(&mut h, "Options for Show");
+    wait_until(&mut h, "listing the episodes", |h| status(h) == "3 episodes listed, 2 already downloaded.");
     type_date(&mut h, "");
     assert_eq!(status(&h), "Download All will download every episode of Show.");
     assert_eq!(date(&h), None);
@@ -1480,6 +1482,7 @@ fn download_all_uses_a_date_typed_without_pressing_enter() {
     let (mut h, script, show) = window_with_three_episodes(dir.path());
     shortcut(&mut h, Modifiers::COMMAND, Key::Num2);
     press(&mut h, "Options for Show");
+    wait_until(&mut h, "listing the episodes", |h| status(h) == "3 episodes listed, 0 already downloaded.");
     tab_to(&mut h, &t!("since-label"));
     h.event(egui::Event::Text("soon".to_owned()));
     h.run_steps(2);
